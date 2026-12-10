@@ -10,8 +10,11 @@ const trainingDb = (() => {
 
   function open() {
     if (!connection) connection = new Promise((resolve, reject) => {
-      const request = indexedDB.open('running-lab', 1);
-      request.onupgradeneeded = () => {
+      const request = indexedDB.open('running-lab', 2);
+      request.onupgradeneeded = event => {
+        // Version 2 adds compatible record fields, without rewriting any version 1 store.
+        // Older app tabs must reopen after upgrading before they can write again.
+        if (event.oldVersion !== 0) return;
         const db = request.result;
         db.createObjectStore('state');
         const activities = db.createObjectStore('activities', {keyPath:['profileId','id']});
@@ -21,6 +24,7 @@ const trainingDb = (() => {
         db.createObjectStore('curves', {keyPath:['profileId','id']});
         db.createObjectStore('files', {keyPath:['profileId','digest']});
       };
+      request.onblocked = () => document.dispatchEvent(new Event('training-db-blocked'));
       request.onerror = () => reject(request.error);
       request.onsuccess = () => {
         const db = request.result;
@@ -74,9 +78,9 @@ const trainingDb = (() => {
   }
 
   function saveActivity({activities, curves}, profileId, entry) {
-    const {series, ...activity} = entry;
+    const {series, analysis, ...activity} = entry;
     activities.add({...activity, profileId});
-    curves.add({profileId, id:entry.id, series});
+    curves.add({profileId, id:entry.id, series, analysis});
   }
 
   async function removeActivity(stores, profileId, id) {
@@ -85,6 +89,7 @@ const trainingDb = (() => {
     if (!entry) return;
     stores.activities.delete(key);
     stores.curves.delete(key);
+    if (!entry.digest) return;
     const fileKey = [profileId, entry.digest];
     if (!await value(stores.activities.index('file').count(fileKey))) stores.files.delete(fileKey);
   }
@@ -127,6 +132,28 @@ const trainingDb = (() => {
       if (added && !await value(files.getKey([profileId,file.digest]))) files.add({...file, profileId});
       return {added, duplicates:entries.length-added};
     }),
+    addReported: (profileId, datasetId, entry) => run(allStores, 'readwrite', async stores => {
+      const state = await value(stores.state.get('app'));
+      checkDataset(state,datasetId);
+      checkProfile(state,profileId);
+      const previous = await value(stores.activities.index('profile').getAll(profileId));
+      if (previous.some(item=>reportedTraining.matches(entry,item))) return false;
+      saveActivity(stores,profileId,entry);
+      return true;
+    }),
+    annotate: (activity, workout) => run(['state','activities'], 'readwrite', async stores => {
+      checkDataset(await value(stores.state.get('app')),activity.datasetId);
+      const key = [activity.profileId,activity.id];
+      const stored = await value(stores.activities.get(key));
+      if (!stored || stored.reported) throw new Error('该 FIT 记录已不可用。');
+      stores.activities.put({...stored,workout});
+    }),
+    enrich: (activity, parsed) => run(['state','activities','curves'], 'readwrite', async stores => {
+      checkDataset(await value(stores.state.get('app')), activity.datasetId);
+      const key = [activity.profileId,activity.id];
+      if (!await value(stores.activities.getKey(key))) throw new Error('运动记录已删除。');
+      stores.curves.put({profileId:activity.profileId,id:activity.id,series:parsed.series,analysis:parsed.analysis});
+    }),
     remove: (profileId, datasetId, id) => run(allStores, 'readwrite', async stores => {
       checkDataset(await value(stores.state.get('app')), datasetId);
       await removeActivity(stores, profileId, id);
@@ -137,9 +164,10 @@ const trainingDb = (() => {
       ]);
       return {state, activities, files};
     }),
-    restore: (state, batches) => run(allStores, 'readwrite', stores => {
+    restore: (state, batches, reported) => run(allStores, 'readwrite', stores => {
       for (const store of Object.values(stores)) store.clear();
       stores.state.add(state, 'app');
+      for (const entry of reported) saveActivity(stores,entry.profileId,entry);
       for (const {file, entries} of batches) {
         stores.files.add(file);
         for (const entry of entries) saveActivity(stores, file.profileId, entry);

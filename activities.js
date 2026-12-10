@@ -10,8 +10,8 @@ const trainingRecords = (() => {
   const input = get('file');
   const selection = get('selection');
   const chart = get('canvas');
-  const filters = ['search','sport','from','to'];
-  let loadedProfile, loadedDataset, activities = [], activeActivity = null;
+  const filters = ['search','sport','source-filter','from','to'];
+  let loadedProfile, loadedDataset, activities = [], allActivities = [], activeActivity = null;
   let listRequest = 0, curveRequest = 0, isImporting = false;
   const kmUnits = new Intl.NumberFormat('zh-CN', {maximumFractionDigits:3, useGrouping:false});
   const units = new Intl.NumberFormat('zh-CN', {maximumFractionDigits:2, useGrouping:false});
@@ -27,8 +27,9 @@ const trainingRecords = (() => {
   const paceFromSpeed = value => positive(value) === null ? null : 1000 / value;
   const paceDisplay = value => value === null ? missing : formatPace(value);
   const durationDisplay = value => value === null ? missing : formatTime(value);
-  const metricLabels = {pace:'配速', heart:'心率', cadence:'步频', elevation:'海拔'};
+  const metricLabels = {step:'步幅', pace:'配速', heart:'心率', cadence:'步频', elevation:'海拔'};
   const metricColors = {
+    step:['#3f627a','#a9dcf7'],
     pace:['#476d1a','#cef77e'], heart:['#a13242','#ff9faa'],
     cadence:['#12635f','#78dfcf'], elevation:['#655329','#eed08c']
   };
@@ -53,7 +54,7 @@ const trainingRecords = (() => {
     return nonnegative(whole) === null ? null : (whole + (nonnegative(fraction) ?? 0)) * multiplier;
   }
 
-  function normalize(file, session, records, allowDistanceFallback) {
+  function normalize(file, session, records, allowDistanceFallback, events, laps) {
     const start = timestamp(session.start_time);
     const rawSport = session.sport ?? records.find(record => sportNames[record.activity_type])?.activity_type;
     const sport = rawSport === 'generic'
@@ -66,7 +67,7 @@ const trainingRecords = (() => {
       heart:positive(record.heart_rate),
       cadence:getCadence(record.cadence, record.fractional_cadence, multiplier),
       elevation:number(record.enhanced_altitude) ?? number(record.altitude),
-      step:positive(record.step_length)
+      step:positive(record.step_length) === null ? null : record.step_length / 1000
     }));
     const ordered = samples.filter(point => point.time !== null).sort((a,b) => a.time - b.time);
     const origin = start ?? ordered[0]?.time ?? null;
@@ -98,7 +99,7 @@ const trainingRecords = (() => {
     const minPace = stats(samples,'pace').min;
     const hr = stats(samples,'heart');
     const altitude = stats(samples,'elevation');
-    const stepLength = positive(session.avg_step_length) ?? stats(samples,'step').avg;
+    const stepLength = positive(session.avg_step_length) === null ? stats(samples,'step').avg : session.avg_step_length / 1000;
     const metrics = [
       ['距离', (distance ?? lastDistance) === null ? missing : kmUnits.format((distance ?? lastDistance)/1000) + ' 公里', lastDistance === null ? '' : '末点累计值'],
       ['运动计时',durationDisplay(timer),'FIT 计时器'],
@@ -109,7 +110,7 @@ const trainingRecords = (() => {
       ['最大心率',display(positive(session.max_heart_rate) ?? hr.max,' 次/分'),positive(session.max_heart_rate) ? '' : '有效样本峰值'],
       ['平均步频',display(getCadence(session.avg_cadence,session.avg_fractional_cadence,multiplier) ?? stats(samples,'cadence').avg,cadenceUnit),
         nonnegative(session.avg_cadence) === null ? '有效样本均值' : ''],
-      ['平均步幅',display(stepLength === null ? null : stepLength/1000,' 米/步'),positive(session.avg_step_length) ? '' : '有效样本均值'],
+      ['平均步幅',display(stepLength,' 米/步'),positive(session.avg_step_length) ? '' : '有效样本均值'],
       ['海拔范围', altitude.min === null ? missing : units.format(altitude.min) + ' ～ ' + units.format(altitude.max) + ' 米', '有效样本范围'],
       ['累计爬升',display(nonnegative(session.total_ascent),' 米'),'FIT 汇总']
     ];
@@ -132,18 +133,21 @@ const trainingRecords = (() => {
     return {
       file, start:origin, sport:sportNames[sport] ?? '运动记录', sportId:typeof sport === 'string' ? sport : 'unknown',
       distance:distance ?? lastDistance, duration:timer, ascent:nonnegative(session.total_ascent),
-      metrics, series, maxTime, cadenceUnit, identity, heartCounts
+      metrics, series, maxTime, cadenceUnit, identity, heartCounts, source:'fit',
+      analysis:fitAnalysis.fromFit(records,events,laps,session,origin,sport)
     };
   }
 
   function fileActivities(fit, file) {
     const records = fit.records ?? [];
     const sessions = fit.sessions ?? [];
+    const events = fit.events ?? [];
+    const laps = fit.laps ?? [];
     const fileType = fit.file_ids?.[0]?.type;
     if ((!sessions.length && !records.length) || (fileType && fileType !== 'activity' && !sessions.length)) {
       throw new Error('没有可显示的运动记录');
     }
-    if (sessions.length <= 1) return [normalize(file,sessions[0] ?? {},records,true)];
+    if (sessions.length <= 1) return [normalize(file,sessions[0] ?? {},records,true,events,laps)];
     const ordered = [...sessions].sort((a,b) => (timestamp(a.start_time) ?? Infinity) - (timestamp(b.start_time) ?? Infinity));
     return ordered.map((session,index) => {
       const start = timestamp(session.start_time);
@@ -154,7 +158,8 @@ const trainingRecords = (() => {
         const time = timestamp(record.timestamp);
         return time !== null && time >= start && time <= end && (next === null || time < next);
       });
-      return normalize(file,session,sessionRecords,false);
+      const beforeNext = item => next === null || (timestamp(item.start_time ?? item.timestamp) ?? Infinity) < next;
+      return normalize(file,session,sessionRecords,false,events.filter(beforeNext),laps.filter(beforeNext));
     });
   }
 
@@ -215,9 +220,22 @@ const trainingRecords = (() => {
       return tile;
     });
     get('metrics').replaceChildren(...items);
-    get('metric-note').textContent = '平均与峰值优先取 FIT 汇总，使用采样替代时已在指标下标注。';
+    get('metric-note').textContent = activity.reported
+      ? '此记录只有已确认的概要与分段。若同一次运动导入 FIT，将优先显示 FIT。'
+      : '平均与峰值优先取 FIT 汇总，使用采样替代时已在指标下标注。';
     selectedMetric = 'pace';
+    axis = 'time';
+    get('axis').value = axis;
+    analysisModel = activity.analysis ? fitAnalysis.timeline(activity.analysis) : null;
+    distanceSeries = {};
+    get('axis').disabled = !analysisModel?.distance;
+    get('curves').hidden = activity.source && activity.source !== 'fit';
+    get('original').hidden = activity.source && activity.source !== 'fit';
+    get('reparse').hidden = Boolean(activity.analysis || activity.source && activity.source !== 'fit');
+    get('source').textContent = ({manual:'手动录入',ocr:'截图 OCR · 已确认'}[activity.source] ?? 'FIT 原始文件')+
+      (activity.reported&&!activities.some(entry=>entry.id===activity.id)?' · 已匹配 FIT':'');
     resetWindow();
+    document.dispatchEvent(new CustomEvent('training-selected', {detail:{activity, model:analysisModel}}));
   }
 
   function showError(error) {
@@ -228,14 +246,17 @@ const trainingRecords = (() => {
     const request = ++curveRequest;
     const profileId = loadedProfile;
     const datasetId = loadedDataset;
-    const entry = activities.find(activity => activity.id === id);
+    const entry = allActivities.find(activity => activity.id === id);
     activeActivity = null;
     get('activity').hidden = true;
-    if (!entry) return;
+    if (!entry) {
+      document.dispatchEvent(new CustomEvent('training-selected', {detail:null}));
+      return;
+    }
     try {
       const curve = await trainingDb.curve(profileId, id);
       if (request !== curveRequest || datasetId !== profileStore.datasetId || profileId !== profileStore.active || !curve) return;
-      activeActivity = {...entry, series:curve.series, datasetId};
+      activeActivity = {...entry, series:curve.series, analysis:curve.analysis, datasetId};
       renderActivity(activeActivity);
     } catch (error) {
       if (request === curveRequest) showError(error);
@@ -245,11 +266,15 @@ const trainingRecords = (() => {
   function renderList(preferred = selection.value) {
     const keyword = get('search').value.trim().toLocaleLowerCase();
     const sport = get('sport').value;
+    const source = get('source-filter').value;
     const from = get('from').value;
     const to = get('to').value;
-    const visible = activities.filter(entry => {
+    const list = get('include-matched').checked ? allActivities : activities;
+    get('matched-filter').hidden = allActivities.length===activities.length;
+    const visible = list.filter(entry => {
       const day = entry.start === null ? '' : localDay(entry.start);
       return (!sport || entry.sport === sport)
+        && (!source || (entry.source ?? 'fit')===source)
         && (!keyword || (entry.sport + ' ' + entry.file).toLocaleLowerCase().includes(keyword))
         && (!from || (day && day >= from)) && (!to || (day && day <= to));
     });
@@ -257,8 +282,8 @@ const trainingRecords = (() => {
       (entry.start === null ? entry.sport : dates.format(entry.start) + ' · ' + entry.sport) + ' · ' + entry.file,
       entry.id
     )));
-    const label = activities.length
-      ? '显示 ' + visible.length + ' / ' + activities.length + ' 条运动记录'
+    const label = list.length
+      ? '显示 ' + visible.length + ' / ' + list.length + ' 条运动记录'
       : '当前档案暂无运动记录。';
     get('count').textContent = from && to && from > to ? '结束日期须在起始日期当天或之后。' : label;
     selection.value = visible.some(entry => entry.id === preferred) ? preferred : visible[0]?.id ?? '';
@@ -267,6 +292,7 @@ const trainingRecords = (() => {
 
   function clearFilters() {
     for (const key of filters) get(key).value = '';
+    get('include-matched').checked = false;
   }
 
   async function reload(preferred) {
@@ -275,7 +301,7 @@ const trainingRecords = (() => {
     const profileId = profileStore.active;
     const datasetId = profileStore.datasetId;
     if (profileId !== loadedProfile || datasetId !== loadedDataset) {
-      activities = [];
+      activities = allActivities = [];
       clearFilters();
       await renderList();
       if (request !== listRequest) return;
@@ -283,11 +309,12 @@ const trainingRecords = (() => {
     try {
       const entries = await trainingDb.list(profileId);
       if (request !== listRequest || datasetId !== profileStore.datasetId || profileId !== profileStore.active) return;
-      activities = entries.sort((a,b) => (b.start ?? -Infinity) - (a.start ?? -Infinity));
+      allActivities = entries.sort((a,b) => (b.start ?? -Infinity) - (a.start ?? -Infinity));
+      activities = reportedTraining.preferred(allActivities);
       loadedProfile = profileId;
       loadedDataset = datasetId;
       const sport = get('sport').value;
-      const sports = [...new Set(activities.map(entry => entry.sport))].sort();
+      const sports = [...new Set(allActivities.map(entry => entry.sport))].sort();
       get('sport').replaceChildren(new Option('全部项目',''), ...sports.map(name => new Option(name,name)));
       get('sport').value = sports.includes(sport) ? sport : '';
       await renderList(preferred);
@@ -300,6 +327,7 @@ const trainingRecords = (() => {
   get('import').addEventListener('click', () => input.click());
   selection.addEventListener('change', () => selectActivity(selection.value));
   for (const key of filters) get(key).addEventListener('input', () => renderList());
+  get('include-matched').addEventListener('change', () => renderList());
   get('clear').addEventListener('click', () => {
     clearFilters();
     renderList();
@@ -320,9 +348,28 @@ const trainingRecords = (() => {
       else throw new Error('原始 FIT 文件已删除。');
     } catch (error) { showError(error); }
   });
+  get('reparse').addEventListener('click', async () => {
+    const activity = activeActivity;
+    if (!activity) return;
+    get('reparse').disabled = true;
+    try {
+      const raw = await trainingDb.rawFile(activity.profileId,activity.digest);
+      if (!raw) throw new Error('无法读取历史 FIT。');
+      const batch = await decode(new File([raw.blob],raw.name));
+      const parsed = batch.entries.find(entry => entry.index === activity.index);
+      if (!parsed?.analysis || activity.identity && parsed.identity !== activity.identity) {
+        throw new Error('新版解析结果与历史记录无法匹配。');
+      }
+      await trainingDb.enrich(activity,parsed);
+      if (activeActivity?.id === activity.id && profileStore.active === activity.profileId) await selectActivity(activity.id);
+      get('status').textContent = '已补充 FIT 分段和区间分析数据。';
+    } catch (error) { showError(error); }
+    finally { get('reparse').disabled = false; }
+  });
+
   get('delete').addEventListener('click', async () => {
     const activity = activeActivity;
-    if (!activity || !confirm('删除这条运动记录？若同一 FIT 文件没有其他记录，原始文件也会删除。')) return;
+    if (!activity || !confirm(activity.reported?'删除这条运动记录？':'删除这条运动记录？若同一 FIT 文件没有其他记录，原始文件也会删除。')) return;
     try {
       await trainingDb.remove(activity.profileId, activity.datasetId, activity.id);
       await reload();
@@ -370,17 +417,26 @@ const trainingRecords = (() => {
   let selectedMetric = 'pace';
   let rangeStart = 0;
   let rangeWidth = 0;
-  let cursor = null;
+  let cursor = null, rangePin = null;
   let chartBox = null;
   const tabs = [...document.querySelectorAll('[data-metric]')];
   const current = () => activeActivity;
-  const timelineLength = () => Math.max(1,current()?.maxTime ?? 0);
+  let axis = 'time', analysisModel = null, distanceSeries = {};
+  const timelineLength = () => Math.max(1,(axis === 'distance' ? analysisModel?.distance : current()?.maxTime) ?? 0);
+  const axisLabel = value => axis === 'distance' ? kmUnits.format(value/1000) + ' 公里' : formatTime(value);
+  function currentPoints() {
+    if (!current()) return [];
+    const saved = current().series[selectedMetric] ?? [];
+    if (axis === 'time' || !analysisModel) return saved;
+    return distanceSeries[selectedMetric] ??= saved.map(point => ({...point,x:fitAnalysis.distanceAt(analysisModel,point.x)}));
+  }
   const clamp = (value,min,max) => Math.max(min,Math.min(max,value));
 
   function resetWindow() {
     rangeStart = 0;
     rangeWidth = timelineLength();
-    cursor = null;
+    cursor = rangePin = null;
+    get('range-status').textContent = '';
     renderChart();
   }
 
@@ -414,14 +470,14 @@ const trainingRecords = (() => {
 
   function detailedLabel(key,value,activity) {
     if (key === 'pace') return paceDisplay(value);
-    return display(value,{heart:' 次/分',cadence:activity.cadenceUnit,elevation:' 米'}[key]);
+    return display(value,{heart:' 次/分',cadence:activity.cadenceUnit,elevation:' 米',step:' 米/步'}[key]);
   }
 
   function renderChart() {
     const activity = current();
     if (!activity) return;
     for (const tab of tabs) tab.setAttribute('aria-pressed',tab.dataset.metric === selectedMetric);
-    const points = activity.series[selectedMetric];
+    const points = currentPoints();
     get('no-chart').hidden = points.length > 0;
     get('chart').hidden = !points.length;
     if (!points.length) {
@@ -431,6 +487,8 @@ const trainingRecords = (() => {
     }
 
     const availablePan = timelineLength()-rangeWidth;
+    get('mark-start').disabled = !analysisModel || !cursor;
+    get('mark-end').disabled = !analysisModel || !cursor || rangePin===null;
     get('pan-label').hidden = availablePan < 0.01;
     get('pan').value = availablePan > 0 ? Math.round(1000*rangeStart/availablePan) : 0;
     get('zoom-in').disabled = rangeWidth <= Math.min(10,timelineLength())+0.01;
@@ -489,10 +547,16 @@ const trainingRecords = (() => {
     for (let i = 0; i <= tickCount; i++) {
       ctx.textAlign = i === 0 ? 'left' : i === tickCount ? 'right' : 'center';
       const time = rangeStart+rangeWidth*i/tickCount;
-      ctx.fillText(formatTime(time),xPixel(time),height-10);
+      ctx.fillText(axisLabel(time),xPixel(time),height-10);
     }
 
     if (visible.length) {
+      const coordinate = rangePin===null ? null
+        : axis==='distance' ? fitAnalysis.distanceAt(analysisModel,rangePin) : rangePin;
+      if (coordinate!==null && coordinate>=rangeStart && coordinate<=rangeStart+rangeWidth) {
+        ctx.strokeStyle = '#b46a41';
+        ctx.beginPath(); ctx.moveTo(xPixel(coordinate),top); ctx.lineTo(xPixel(coordinate),bottom); ctx.stroke();
+      }
       ctx.save();
       ctx.beginPath();
       ctx.rect(left-3,top-3,right-left+6,bottom-top+6);
@@ -502,10 +566,12 @@ const trainingRecords = (() => {
       ctx.fillStyle = color;
       let previous = null;
       ctx.beginPath();
-      for (const point of visible) {
+      const stride = Math.max(1,Math.floor(visible.length / Math.max(200,width*4)));
+      for (const [i,point] of visible.entries()) {
+        if (stride>1 && i%stride!==0 && !point.breakBefore && i!==visible.length-1) continue;
         const x = xPixel(point.x);
         const y = yPixel(point.y);
-        if (!previous || point.breakBefore || point.x-previous.x > 30) ctx.moveTo(x,y);
+        if (!previous || point.breakBefore || axis === 'time' && point.x-previous.x > 30) ctx.moveTo(x,y);
         else ctx.lineTo(x,y);
         previous = point;
       }
@@ -513,8 +579,8 @@ const trainingRecords = (() => {
       for (const [index,point] of visible.entries()) {
         const before = visible[index-1];
         const after = visible[index+1];
-        const isolated = (!before || point.breakBefore || point.x-before.x > 30) &&
-          (!after || after.breakBefore || after.x-point.x > 30);
+        const isolated = (!before || point.breakBefore || axis === 'time' && point.x-before.x > 30) &&
+          (!after || after.breakBefore || axis === 'time' && after.x-point.x > 30);
         if (visible.length < 180 || isolated) {
           ctx.beginPath();
           ctx.arc(xPixel(point.x),yPixel(point.y),2,0,Math.PI*2);
@@ -536,15 +602,15 @@ const trainingRecords = (() => {
     }
     get('point').textContent = !visible.length ? '当前时间范围内无数据。' :
       cursor && cursor.x >= rangeStart && cursor.x <= rangeStart+rangeWidth ?
-        '经过 ' + formatTime(cursor.x) + ' · ' + metricLabels[selectedMetric] + ' ' +
+        (axis === 'time' ? '经过 ' : '距离 ') + axisLabel(cursor.x) + ' · ' + metricLabels[selectedMetric] + ' ' +
           detailedLabel(selectedMetric,cursor.y,activity) :
-        '点击曲线查看采样值。横轴为经过时间，纵轴为' + metricLabels[selectedMetric] + '。';
+        '点击曲线查看采样值。横轴为' + (axis === 'time' ? '经过时间' : '距离') + '，纵轴为' + metricLabels[selectedMetric] + '。';
   }
 
   function pickSample(event) {
     if (!chartBox || chartBox.start === chartBox.end) return;
     const {left,right,start,end} = chartBox;
-    const points = current().series[selectedMetric];
+    const points = currentPoints();
     const x = event.clientX-chart.getBoundingClientRect().left;
     const time = rangeStart+clamp((x-left)/(right-left),0,1)*rangeWidth;
     const after = clamp(bisect(points,time),start,end-1);
@@ -558,16 +624,40 @@ const trainingRecords = (() => {
     cursor = null;
     renderChart();
   });
+  get('axis').addEventListener('change', () => {
+    axis = get('axis').value;
+    resetWindow();
+  });
   chart.addEventListener('click',pickSample);
   chart.addEventListener('keydown',event => {
     const steps = {ArrowLeft:-1, ArrowRight:1};
     if (!steps[event.key] || !chartBox || chartBox.start === chartBox.end) return;
     event.preventDefault();
     const {start,end} = chartBox;
-    const points = current().series[selectedMetric];
+    const points = currentPoints();
     const index = cursor ? points.indexOf(cursor)+steps[event.key] : start;
     cursor = points[clamp(index,start,end-1)];
     renderChart();
+  });
+  function cursorTime() {
+    return axis==='distance'?fitAnalysis.timeAt(analysisModel,cursor.x):cursor.x;
+  }
+  get('mark-start').addEventListener('click',()=>{
+    if (!cursor || !analysisModel) return;
+    rangePin = cursorTime();
+    get('range-status').textContent = '已标记起点 '+formatTime(rangePin)+'。点选另一采样值后分析。';
+    renderChart();
+  });
+  get('mark-end').addEventListener('click',()=>{
+    if (rangePin===null || !cursor || !analysisModel) return;
+    const end = cursorTime();
+    if (end===rangePin) {
+      get('range-status').textContent = '请选择不同的起止点。';
+      return;
+    }
+    const bounds = [Math.min(rangePin,end),Math.max(rangePin,end)];
+    get('range-status').textContent = '正在查看 '+bounds.map(formatTime).join('–')+' 的局部分析。';
+    document.dispatchEvent(new CustomEvent('training-curve-range',{detail:bounds}));
   });
   get('zoom-in').addEventListener('click',() => zoom(.5));
   get('zoom-out').addEventListener('click',() => zoom(2));
@@ -584,7 +674,20 @@ const trainingRecords = (() => {
   });
 
   return {
-    decode, reload,
+    decode, reload, contentKey,
+    focusCurve: (start,end) => {
+      if (!analysisModel) return;
+      get('curves').open = true;
+      if (axis === 'distance') {
+        start = fitAnalysis.distanceAt(analysisModel,start);
+        end = fitAnalysis.distanceAt(analysisModel,end);
+      }
+      if (end <= start) return;
+      cursor = null;
+      rangeStart = start;
+      rangeWidth = end-start;
+      renderChart();
+    },
     list: () => loadedProfile === profileStore.active && loadedDataset === profileStore.datasetId ? activities : [],
     open: id => {
       clearFilters();

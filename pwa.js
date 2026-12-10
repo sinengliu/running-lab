@@ -9,7 +9,7 @@
   // The standalone download removes its manifest and inlines the shell.
   if (!document.querySelector('link[rel=manifest]')) {
     download.href = location.href;
-    byId('version-history').hidden = true;
+    byId('version-history').hidden = byId('version-v4').hidden = true;
     return;
   }
 
@@ -35,7 +35,7 @@
       stylesheet.replaceWith(style);
       for (const link of source.querySelectorAll('link[rel=manifest],link[rel=icon]')) link.remove();
       const documentHtml = '<!doctype html>\n' + source.documentElement.outerHTML;
-      saveDownload(new Blob([documentHtml], {type:'text/html;charset=utf-8'}), 'running-lab-v4.html');
+      saveDownload(new Blob([documentHtml], {type:'text/html;charset=utf-8'}), 'running-lab-v4.1.html');
       status('已生成离线 HTML。档案和运动数据库可通过完整备份单独迁移。');
     } catch (error) {
       status(error.message);
