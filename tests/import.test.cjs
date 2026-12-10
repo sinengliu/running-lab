@@ -37,3 +37,31 @@ test('different sports and conflicting FIT candidates do not silently hide confi
   assert.throws(()=>reportedTraining.validate({source:'manual',label:'合成测试',sport:'running',date:'2026-12-08',clock:'',
     distance:1000,time:300,elapsed:250,splits:[]}),/经过时间/);
 });
+
+test('two-column summary and split-bar text select label-aligned values', () => {
+  const draft = screenshot.parse([
+    {confidence:88,text:'户外跑步\n2025/05/09 08:00\n25:00:00\n平均配速\n不足 1 公里用时 209"'},
+    {confidence:66,layout:'huawei-summary',column:'left',kilometers:true,text:'4.38..\n00:24:45\n运动时间\n85=x\n平均步幅\n18.5«\n累计爬升'},
+    {confidence:71,layout:'huawei-summary',column:'right',text:'5 39 »=\n平均配速\n166 步/分钟\n平均步频\n141 次/分\n平均心率'},
+    {confidence:90,layout:'huawei-splits',text:'1 5\'36"\n2 5\'39"\n3 5\'42"\n4 5\'39"'}
+  ]);
+  assert.equal(draft.data.distance,4380);
+  assert.equal(draft.data.time,1485);
+  assert.equal(draft.data.pace,339);
+  assert.equal(draft.data.step,.85);
+  assert.equal(draft.review.step.low,true);
+  assert.equal(draft.data.ascent,18.5);
+  assert.equal(draft.data.cadence,166);
+  assert.equal(draft.data.heart,141);
+  assert.equal(draft.data.splits.length,5);
+  assert.equal(draft.review.splits.estimatedTail,true);
+  assert.deepEqual(draft.data.splits.at(-1),{distance:380,time:129,heart:null});
+  assert.equal(draft.review.splits.low,true);
+});
+
+test('misread chart number cannot silently become pace when totals contradict it', () => {
+  const draft = screenshot.parse([{confidence:94,text:'运动距离 5.00 公里\n运动时间 00:25:00\n平均配速 25:00'}]);
+  assert.equal(draft.data.pace,undefined);
+  assert.equal(draft.review.pace.low,true);
+  assert.deepEqual(draft.review.pace.alternatives,[1500]);
+});

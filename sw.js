@@ -2,7 +2,7 @@
 
 const scope = new URL(self.registration.scope);
 const prefix = 'running-lab-shell:' + scope.pathname + ':';
-const cacheName = prefix + '4.1.0';
+const cacheName = prefix + '4.1.0-r2';
 const url = path => new URL(path, scope).href;
 const shell = [
   'index.html', 'db.js', 'activities.js', 'backup.js', 'stats.js', 'app.js', 'pwa.js',

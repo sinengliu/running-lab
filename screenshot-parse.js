@@ -6,6 +6,14 @@ const screenshotParse = (() => {
   const unitNumber = (unit='') => new RegExp(number+'\\s*(?:'+unit+')','i');
   const digits = raw => Number(raw.replace(',','.').replace(/\s/g,''));
   const time = raw => reportedTraining.clock(raw.replace(/\s/g,''));
+  const paceClock = /(?<![\d:：])(\d{1,2}\s*[:：′'’分]\s*[0-5]\d)(?![\d:：])/;
+  const paceTime = raw => reportedTraining.clock(raw.replace(/\s/g,''),false);
+  const readPace = text => {
+    const explicit = paceClock.exec(text);
+    if (explicit) return paceTime(explicit[1]);
+    const separated = /^\s*(\d{1,2})\s+([0-5]\d)(?:\s*[^\da-zA-Z]{0,6})$/u.exec(text);
+    return separated ? paceTime(separated[1]+':'+separated[2]) : null;
+  };
   const labels = {
     distance:/运动距离|总距离|\b(?:total\s+)?distance\b|距离/i,
     time:/运动时长|运动时间|训练时长|运动用时|运动耗时|总用时|净用时|\b(?:moving time|workout time|duration)\b|^用时(?=\s|[:：]|$)/i,
@@ -20,7 +28,7 @@ const screenshotParse = (() => {
   };
   const formats = {
     distance:[unitNumber('公里|km\\b|千米|m\\b|米'),(value,text)=>/公里|km|千米/i.test(text)?digits(value)*1000:digits(value)],
-    time:[new RegExp(clock),time],elapsed:[new RegExp(clock),time],pace:[new RegExp(clock),time],
+    time:[new RegExp(clock),time],elapsed:[new RegExp(clock),time],pace:[paceClock,paceTime],
     heart:[new RegExp(number),digits],maxHeart:[new RegExp(number),digits],cadence:[new RegExp(number),digits],
     step:[unitNumber('厘米|cm\\b|毫米|mm\\b|米|m\\b'),(value,text)=>digits(value)/(/毫米|mm/i.test(text)?1000:/厘米|cm/i.test(text)?100:1)],
     ascent:[new RegExp(number),digits],calories:[new RegExp(number),digits]
@@ -32,6 +40,8 @@ const screenshotParse = (() => {
   function parse(pages) {
     const picks = {};
     const splits = new Map();
+    const remainders = new Set();
+    let sawDistanceSplits = false;
     const add = (key,value,confidence) => {
       if (value===null||value===undefined||typeof value==='number'&&!Number.isFinite(value)) return;
       const limits = reportedTraining.fields[key];
@@ -42,24 +52,41 @@ const screenshotParse = (() => {
     for (const page of pages) {
       const confidence = Number.isFinite(page.confidence)?page.confidence:50;
       const lines = page.text.split(/\r?\n/).map(trim).filter(Boolean);
-      const kilometerHeader = lines.some(line=>/每公里|公里分段|公里\s*配速|\bkm\s+(?:split|pace)|\bsplits?\s*\(km\)/i.test(line));
-      let splitBlock = false;
+      const summaryColumn = page.layout==='huawei-summary';
+      const kilometerHeader = page.layout==='huawei-splits' || lines.some(line=>/每公里|公里分段|公里\s*配速|\bkm\s+(?:split|pace)|\bsplits?\s*\(km\)/i.test(line));
+      let splitBlock = page.layout==='huawei-splits';
+      if (summaryColumn && page.column==='left') {
+        const summaryTime = lines.findIndex(line=>/运动时间|运动时长/.test(line));
+        if (summaryTime>=0) {
+          const distance = lines.slice(0,summaryTime).map(line=>/^\s*(\d{1,3}[.,]\d{2})(?:\s*(?:公里|千米|km))?[\s.。、]*$/i.exec(line)).find(Boolean);
+          if (distance && page.kilometers) add('distance',digits(distance[1])*1000,confidence+18);
+        }
+      }
       for (const [i,line] of lines.entries()) {
         const date = dateRe.exec(line);
         if (date) {
           add('date',date[1]+'-'+date[2].padStart(2,'0')+'-'+date[3].padStart(2,'0'),confidence);
           if (date[4]) add('clock',date[4].padStart(2,'0')+':'+date[5],confidence-5);
         }
-        if (/^(?:户外|室内|自由)?跑步$|\b(?:outdoor run|running)\b/i.test(line)) add('sport','running',confidence);
+        if (/(?:户外|室内|自由)跑步|^跑步$|\b(?:outdoor run|running)\b/i.test(line)) add('sport','running',confidence);
         if (/^(?:户外)?步行$|\bwalking\b/i.test(line)) add('sport','walking',confidence);
         if (/^(?:户外)?骑行$|\bcycling\b/i.test(line)) add('sport','cycling',confidence);
-        if (/分段|\bsplits?\b/i.test(line)) splitBlock = true;
+        if (/分段|公里\s+配速|\bsplits?\b/i.test(line)) splitBlock = true;
+        const remainder = /不足\s*1\s*公里用时\s*(.*)/.exec(line);
+        if (remainder) {
+          // On Huawei's small tail label the minute separator can disappear during OCR.
+          // The final seconds mark and whole-activity reconciliation are both required.
+          const compact = /^\s*(\d{1,2})([0-5]\d)\s*["″”]\s*$/.exec(remainder[1]);
+          const seconds = readPace(remainder[1]) ?? (compact ? paceTime(compact[1]+':'+compact[2]) : null);
+          if (seconds>0) remainders.add(seconds);
+        }
         const row = new RegExp('^\\s*(\\d{1,3})\\s+(?:(\\d+(?:[.,]\\d+)?)\\s*(km|公里|米|m)\\s+)?'+clock+'(?:\\s+(\\d{2,3}))?\\s*$','i').exec(line);
         if (splitBlock&&row&&(row[2]||kilometerHeader)) {
           const distance = row[2]?digits(row[2])*(/km|公里/i.test(row[3])?1000:1):1000;
           const seconds = time(row[4]);
           if (distance>0&&seconds>0) {
             const key = Number(row[1]);
+            if (page.layout==='huawei-splits') sawDistanceSplits = true;
             const segment = {distance,time:seconds,heart:row[5]?Number(row[5]):null};
             if (!splits.has(key)) splits.set(key,segment);
             else if (JSON.stringify(splits.get(key))!==JSON.stringify(segment)) splits.set(key,null);
@@ -76,6 +103,21 @@ const screenshotParse = (() => {
             const leading = /^\s*[\d.,:'′"’″]+\s*(?:公里|米|km|cm|m)?\s*$/i.test(before) ? format.exec(before) : null;
             const nextText = lines[i+1] ?? '';
             const previousText = lines[i-1] ?? '';
+            if (summaryColumn && ['time','pace','heart','cadence','step','ascent','calories'].includes(key)) {
+              const unitMeasurement = format.exec(previousText);
+              const plain = /^\s*(\d+(?:[.,]\d+)?)(?:\s*[^\d.:,].*)?$/.exec(previousText);
+              let summaryValue = key==='pace' ? readPace(previousText)
+                : unitMeasurement ? convert(unitMeasurement[1],unitMeasurement[0]) : null;
+              let score = confidence+25;
+              if (key==='step' && summaryValue===null && plain&&digits(plain[1])>=10&&digits(plain[1])<=400) {
+                // Huawei uses centimetres for this summary card. Review the inferred unit.
+                summaryValue = digits(plain[1])/100;
+                score = 72;
+              }
+              if (key==='calories'&&/总/.test(match[0])) score+=8;
+              add(key,summaryValue,score);
+              continue;
+            }
             const nearby = [nextText,previousText].filter(value=>/^\s*\d/.test(value)&&!dateRe.test(value))
               .map(value=>format.exec(value)).find(Boolean);
             const value = same??leading??nearby;
@@ -93,13 +135,44 @@ const screenshotParse = (() => {
       }
     }
     const data = {}, review = {};
-    for (const [key,options] of Object.entries(picks)) {
+    const keys = ['distance','time',...Object.keys(picks).filter(key=>key!=='distance'&&key!=='time')];
+    for (const key of keys) {
+      const options = picks[key];
+      if (!options) continue;
       const [first,...alternatives] = [...options.entries()].sort((a,b)=>b[1]-a[1]);
-      data[key] = first[0];
+      if (key==='pace' && data.time && data.distance) {
+        const average = 1000*data.time/data.distance;
+        if (Math.abs(first[0]-average)>Math.max(8,average*.07)) {
+          const consistent = alternatives.findIndex(item=>Math.abs(item[0]-average)<=Math.max(8,average*.07));
+          if (consistent>=0) {
+            const [replacement] = alternatives.splice(consistent,1);
+            alternatives.unshift(first);
+            data[key] = replacement[0];
+          } else {
+            review[key] = {low:true,alternatives:[first[0],...alternatives.map(item=>item[0])]};
+            continue;
+          }
+        }
+      }
+      data[key] ??= first[0];
       review[key] = {low:first[1]<75||alternatives.length>0,alternatives:alternatives.map(item=>item[0])};
     }
-    data.splits = [...splits].sort((a,b)=>a[0]-b[0]).map(item=>item[1]).filter(Boolean);
-    if (splits.size) review.splits = {low:true,alternatives:[],conflict:data.splits.length!==splits.size};
+    const fragments = [...splits].sort((a,b)=>a[0]-b[0]).filter(item=>item[1]);
+    data.splits = fragments.map(item=>item[1]);
+    const splitKm = data.distance ? Math.floor(data.distance/1000) : null;
+    const left = splitKm ? Math.round(data.distance - splitKm*1000) : 0;
+    const contiguous = fragments.every(([index,record],i)=>index===i+1&&record.distance===1000);
+    let estimatedTail = false;
+    if (sawDistanceSplits && contiguous && fragments.length===splitKm && left>0 && remainders.size===1) {
+      const [seconds] = remainders;
+      const summed = fragments.reduce((sum,[,row])=>sum+row.time,seconds);
+      if (data.time && Math.abs(data.time-summed)<=Math.max(4,Math.ceil((splitKm+1)/2))) {
+        data.splits.push({distance:left,time:seconds,heart:null});
+        estimatedTail = true;
+      }
+    }
+    if (splits.size) review.splits = {low:true,alternatives:[],conflict:fragments.length!==splits.size,
+      incomplete:sawDistanceSplits&&(!contiguous||fragments.length!==splitKm||left>0&&!estimatedTail),estimatedTail};
     return {data,review};
   }
   return {parse};

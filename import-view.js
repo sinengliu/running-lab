@@ -55,6 +55,9 @@
       if (!data.sport||review.sport?.low) notes.push('运动项目请核对。');
       if (review.splits) notes.push('分段为低置信度候选，请逐行核对。');
       if (review.splits?.conflict) notes.push('已留空相互冲突的分段行。');
+      if (review.splits?.estimatedTail) notes.push('末段距离按截图总距离减去完整公里数估算。');
+      if (review.splits?.incomplete) notes.push('部分分段可能漏识别，请按原图补全。');
+      if (review.pace?.low&&data.pace===undefined) notes.push('配速候选与运动时间、距离不符，请核对或留空使用计算值。');
       notes.push('确认前不会保存。只保存下方数据，截图和识别文本会在完成后释放。');
     } else notes.push('填写概要与可选分段。录入概要不会生成运动曲线。');
     get('note').textContent = '档案：'+owner.name+'。 '+notes.join(' ');
