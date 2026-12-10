@@ -17,14 +17,21 @@
   async function exportBackup() {
     const {state, activities, files} = await trainingDb.snapshot();
     const retained = new Map();
-    for (const {profileId, digest, index} of activities) {
+    const reported = [];
+    const workouts = new Map();
+    for (const {profileId, digest, index, id, reported:summary, workout} of activities) {
+      if (summary) { reported.push({profileId,id,summary}); continue; }
       const key = JSON.stringify([profileId, digest]);
       if (!retained.has(key)) retained.set(key, []);
       retained.get(key).push(index);
+      if (workout) {
+        if (!workouts.has(key)) workouts.set(key,[]);
+        workouts.get(key).push({index,groups:workout});
+      }
     }
     const {active, profiles, history, legacyHistory} = state;
     const header = JSON.stringify({
-      format, version:1, state:{active, profiles, history, legacyHistory}, theme:manualTheme ?? null
+      format, version:2, reported, state:{active, profiles, history, legacyHistory}, theme:manualTheme ?? null
     });
     const parts = [header.slice(0,-1), ',"files":['];
     for (const [index, {profileId, digest, name, blob}] of files.entries()) {
@@ -32,11 +39,12 @@
       const saved = retained.get(JSON.stringify([profileId, digest]));
       if (!saved?.length) throw new Error('未找到原始文件对应的训练记录。');
       if (index) parts.push(',');
-      parts.push(JSON.stringify({profileId, digest, name, retained:saved, bytes:await base64(blob)}));
+      const groups = workouts.get(JSON.stringify([profileId,digest]));
+      parts.push(JSON.stringify({profileId, digest, name, retained:saved, workouts:groups, bytes:await base64(blob)}));
     }
     parts.push(']}');
     saveDownload(new Blob(parts, {type:'application/json'}), 'running-lab-' + localDay(Date.now()) + '.json');
-    status('已生成完整备份，包含 ' + files.length + ' 个原始 FIT 文件。');
+    status('已生成完整备份，包含 ' + files.length + ' 个原始 FIT 文件、' + reported.length + ' 条确认记录。');
   }
 
   function validateState(state) {
@@ -66,12 +74,24 @@
   async function restoreBackup(file) {
     let payload;
     try { payload = JSON.parse(await file.text()); } catch { throw new Error('无法读取完整备份 JSON。'); }
-    if (payload?.format !== format || payload.version !== 1 || !Array.isArray(payload.files)
+    if (payload?.format !== format || ![1,2].includes(payload.version) || !Array.isArray(payload.files)
         || ![null,'dark','light'].includes(payload.theme)) {
-      throw new Error('请选择 V4.0 导出的完整备份。');
+      throw new Error('请选择 Running Lab 导出的完整备份。');
     }
     const state = validateState(payload.state);
     const profileIds = new Set(state.profiles.map(profile => profile.id));
+    const summaries = payload.version===1 ? [] : payload.reported;
+    if (!Array.isArray(summaries)) throw new Error('备份中的手动或 OCR 记录格式无效。');
+    const reportedKeys = new Set();
+    const reported = summaries.map(item=>{
+      if (!item||!profileIds.has(item.profileId)||typeof item.id!=='string'||!/^reported:[a-f0-9]{32}$/.test(item.id)) {
+        throw new Error('备份中的确认记录 ID 无效。');
+      }
+      const key = JSON.stringify([item.profileId,item.id]);
+      if (reportedKeys.has(key)) throw new Error('备份中的确认记录重复。');
+      reportedKeys.add(key);
+      return {...reportedTraining.entry(item.summary,item.id),profileId:item.profileId};
+    });
     const fileKeys = new Set();
     const identityKeys = new Set();
     const batches = [];
@@ -98,6 +118,16 @@
       if (entries.length !== indices.size || entries.length !== item.retained.length) {
         throw new Error('备份中的运动记录索引无效。');
       }
+      if (item.workouts!==undefined) {
+        if (!Array.isArray(item.workouts)) throw new Error('备份中的训练组标记无效。');
+        const seen = new Set();
+        for (const mark of item.workouts) {
+          const entry = entries.find(record=>record.index===mark?.index);
+          if (!entry||seen.has(mark.index)) throw new Error('备份中的训练组索引无效。');
+          seen.add(mark.index);
+          entry.workout = workoutAnalysis.validateGroups(mark.groups,entry.analysis.elapsed);
+        }
+      }
       for (const entry of entries) {
         if (!entry.identity) continue;
         const identity = JSON.stringify([item.profileId,entry.identity]);
@@ -106,11 +136,11 @@
       }
       batches.push({file:{...batch.file, profileId:item.profileId}, entries});
     }
-    if (!confirm('用此备份替换当前设备上所有 V4.0 档案、运动记录和计算历史？')) {
+    if (!confirm('用此备份替换当前设备上所有档案、运动记录和计算历史？')) {
       status('已取消恢复。');
       return;
     }
-    await trainingDb.restore(state, batches);
+    await trainingDb.restore(state, batches, reported);
     manualTheme = payload.theme;
     try {
       if (manualTheme === null) localStorage.removeItem('running-pace-theme');
@@ -118,7 +148,7 @@
     } catch {}
     applyTheme();
     applyProfileState(state, true);
-    status('已恢复 ' + state.profiles.length + ' 个档案与 ' + batches.length + ' 个原始 FIT 文件。');
+    status('已恢复 ' + state.profiles.length + ' 个档案与 ' + batches.length + ' 个原始 FIT 文件、' + reported.length + ' 条确认记录。');
   }
 
   async function run(action) {
