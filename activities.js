@@ -133,6 +133,11 @@ const trainingRecords = (() => {
     return {
       file, start:origin, sport:sportNames[sport] ?? '运动记录', sportId:typeof sport === 'string' ? sport : 'unknown',
       distance:distance ?? lastDistance, duration:timer, ascent:nonnegative(session.total_ascent),
+      schema:3,elapsed,pace:paceFromSpeed(avgSpeed),heart:positive(session.avg_heart_rate) ?? hr.avg,
+      maxHeart:positive(session.max_heart_rate) ?? hr.max,
+      cadence:getCadence(session.avg_cadence,session.avg_fractional_cadence,multiplier) ?? stats(samples,'cadence').avg,
+      step:stepLength, descent:nonnegative(session.total_descent),calories:nonnegative(session.total_calories),
+      power:number(session.avg_power),maxPower:number(session.max_power),
       metrics, series, maxTime, cadenceUnit, identity, heartCounts, source:'fit',
       analysis:fitAnalysis.fromFit(records,events,laps,session,origin,sport)
     };
@@ -205,7 +210,7 @@ const trainingRecords = (() => {
     date.textContent = activity.start === null ? '日期：' + missing : dates.format(activity.start);
     if (activity.start === null) date.removeAttribute('datetime');
     else date.dateTime = new Date(activity.start).toISOString();
-    const items = activity.metrics.map(([label,value,source]) => {
+    const items = (activity.archive?historyModel.metrics(activity):activity.metrics).map(([label,value,source]) => {
       const tile = document.createElement('div');
       const title = document.createElement('dt');
       const data = document.createElement('dd');
@@ -220,7 +225,8 @@ const trainingRecords = (() => {
       return tile;
     });
     get('metrics').replaceChildren(...items);
-    get('metric-note').textContent = activity.reported
+    get('metric-note').textContent = activity.archive
+      ? '来自本地历史文件。缺失项保留为空。' : activity.reported
       ? '此记录只有已确认的概要与分段。若同一次运动导入 FIT，将优先显示 FIT。'
       : '平均与峰值优先取 FIT 汇总，使用采样替代时已在指标下标注。';
     selectedMetric = 'pace';
@@ -232,7 +238,7 @@ const trainingRecords = (() => {
     get('curves').hidden = activity.source && activity.source !== 'fit';
     get('original').hidden = activity.source && activity.source !== 'fit';
     get('reparse').hidden = Boolean(activity.analysis || activity.source && activity.source !== 'fit');
-    get('source').textContent = ({manual:'手动录入',ocr:'截图 OCR · 已确认'}[activity.source] ?? 'FIT 原始文件')+
+    get('source').textContent = activity.archive?historyModel.types[activity.source] : ({manual:'手动录入',ocr:'截图 OCR · 已确认'}[activity.source] ?? 'FIT 原始文件')+
       (activity.reported&&!activities.some(entry=>entry.id===activity.id)?' · 已匹配 FIT':'');
     resetWindow();
     document.dispatchEvent(new CustomEvent('training-selected', {detail:{activity, model:analysisModel}}));
@@ -256,7 +262,7 @@ const trainingRecords = (() => {
     try {
       const curve = await trainingDb.curve(profileId, id);
       if (request !== curveRequest || datasetId !== profileStore.datasetId || profileId !== profileStore.active || !curve) return;
-      activeActivity = {...entry, series:curve.series, analysis:curve.analysis, datasetId};
+      activeActivity = {...entry, series:curve.series, analysis:curve.analysis, detail:curve.detail, datasetId};
       renderActivity(activeActivity);
     } catch (error) {
       if (request === curveRequest) showError(error);
@@ -272,7 +278,7 @@ const trainingRecords = (() => {
     const list = get('include-matched').checked ? allActivities : activities;
     get('matched-filter').hidden = allActivities.length===activities.length;
     const visible = list.filter(entry => {
-      const day = entry.start === null ? '' : localDay(entry.start);
+      const day = historyModel.day(entry);
       return (!sport || entry.sport === sport)
         && (!source || (entry.source ?? 'fit')===source)
         && (!keyword || (entry.sport + ' ' + entry.file).toLocaleLowerCase().includes(keyword))
@@ -309,7 +315,7 @@ const trainingRecords = (() => {
     try {
       const entries = await trainingDb.list(profileId);
       if (request !== listRequest || datasetId !== profileStore.datasetId || profileId !== profileStore.active) return;
-      allActivities = entries.sort((a,b) => (b.start ?? -Infinity) - (a.start ?? -Infinity));
+      allActivities = entries.map(historyModel.summary).sort((a,b) => (b.start ?? -Infinity) - (a.start ?? -Infinity));
       activities = reportedTraining.preferred(allActivities);
       loadedProfile = profileId;
       loadedDataset = datasetId;
@@ -369,7 +375,7 @@ const trainingRecords = (() => {
 
   get('delete').addEventListener('click', async () => {
     const activity = activeActivity;
-    if (!activity || !confirm(activity.reported?'删除这条运动记录？':'删除这条运动记录？若同一 FIT 文件没有其他记录，原始文件也会删除。')) return;
+    if (!activity || !confirm(activity.reported||activity.archive?'删除这条运动记录？':'删除这条运动记录？若同一 FIT 文件没有其他记录，原始文件也会删除。')) return;
     try {
       await trainingDb.remove(activity.profileId, activity.datasetId, activity.id);
       await reload();

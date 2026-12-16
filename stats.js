@@ -250,7 +250,7 @@
   function refresh() {
     if (panel.hidden) return;
     dated = trainingRecords.list().filter(entry => entry.start !== null)
-      .map(entry => ({...entry,day:localDay(entry.start)}));
+      .map(entry => ({...entry,day:historyModel.day(entry)}));
     const monthEntries = between(localDay(month),localDay(shift(month,1)));
     const running = dated.filter(entry => entry.sportId === 'running');
     renderTotals(monthEntries,running);

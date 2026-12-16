@@ -54,7 +54,7 @@ const reportedTraining = (() => {
   function preferred(entries) {
     const fits = new Map();
     for (const entry of entries) {
-      if (entry.reported || entry.start===null) continue;
+      if (entry.reported || entry.archive || entry.start===null) continue;
       const date = localDay(entry.start);
       if (!fits.has(date)) fits.set(date,[]);
       fits.get(date).push(entry);

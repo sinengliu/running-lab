@@ -18,6 +18,7 @@ const fitAnalysis = (() => {
       const cadence = checked(record.cadence,0);
       return [{
         t:stamp-origin, d:checked(record.distance,0),
+        lat:checked(record.position_lat,-90,90),lon:checked(record.position_long,-180,180),
         speed:checked(record.enhanced_speed,0) ?? checked(record.speed,0),
         heart:checked(record.heart_rate,30,240),
         cadence:cadence === null ? null : checked((cadence + (checked(record.fractional_cadence,0,1) ?? 0)) * (strideCadence ? 2 : 1),1,300),

@@ -10,9 +10,9 @@ const trainingDb = (() => {
 
   function open() {
     if (!connection) connection = new Promise((resolve, reject) => {
-      const request = indexedDB.open('running-lab', 2);
+      const request = indexedDB.open('running-lab', 3);
       request.onupgradeneeded = event => {
-        // Version 2 adds compatible record fields, without rewriting any version 1 store.
+        // Version 3 adds history details to curves and numeric activity fields without rewriting older rows.
         // Older app tabs must reopen after upgrading before they can write again.
         if (event.oldVersion !== 0) return;
         const db = request.result;
@@ -78,9 +78,9 @@ const trainingDb = (() => {
   }
 
   function saveActivity({activities, curves}, profileId, entry) {
-    const {series, analysis, ...activity} = entry;
+    const {series, analysis, detail, ...activity} = entry;
     activities.add({...activity, profileId});
-    curves.add({profileId, id:entry.id, series, analysis});
+    curves.add({profileId, id:entry.id, series, analysis, detail});
   }
 
   async function removeActivity(stores, profileId, id) {
@@ -116,6 +116,12 @@ const trainingDb = (() => {
     list: profileId => run(['activities'], 'readonly', stores => value(stores.activities.index('profile').getAll(profileId))),
     curve: (profileId, id) => run(['curves'], 'readonly', stores => value(stores.curves.get([profileId,id]))),
     rawFile: (profileId, digest) => run(['files'], 'readonly', stores => value(stores.files.get([profileId,digest]))),
+    importBatch: (profileId,datasetId,entries) => run(allStores,'readwrite',async stores=>{
+      const state=await value(stores.state.get('app'));
+      checkDataset(state,datasetId);
+      checkProfile(state,profileId);
+      for (const entry of entries) saveActivity(stores,profileId,entry);
+    }),
     addFile: (profileId, datasetId, file, entries) => run(allStores, 'readwrite', async stores => {
       const state = await value(stores.state.get('app'));
       checkDataset(state, datasetId);
@@ -158,11 +164,17 @@ const trainingDb = (() => {
       checkDataset(await value(stores.state.get('app')), datasetId);
       await removeActivity(stores, profileId, id);
     }),
-    snapshot: () => run(['state','activities','files'], 'readonly', async stores => {
+    snapshot: () => run(allStores, 'readonly', async stores => {
       const [state, activities, files] = await Promise.all([
         value(stores.state.get('app')), value(stores.activities.getAll()), value(stores.files.getAll())
       ]);
-      return {state, activities, files};
+      // FIT curves can be regenerated from original bytes. Load only non-FIT detail.
+      const archive=await Promise.all(activities.filter(item=>item.archive).map(async item=>{
+        const curve=await value(stores.curves.get([item.profileId,item.id]));
+        if (!curve?.detail) throw new Error('找不到历史运动明细。');
+        return {item,detail:curve.detail};
+      }));
+      return {state, activities, files, archive};
     }),
     restore: (state, batches, reported) => run(allStores, 'readwrite', stores => {
       for (const store of Object.values(stores)) store.clear();
