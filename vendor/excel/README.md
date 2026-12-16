@@ -10,3 +10,6 @@ mv excel.js.tmp excel.js
 ```
 
 Licenses for the readers, writer, worker-f, fflate and embedded saxen are included here.
+
+For the XML track reader, bundle saxen@12.1.0 separately with
+`node_modules/.bin/esbuild node_modules/saxen/dist/index.js --bundle --global-name=Saxen --minify --outfile=saxen.js`.

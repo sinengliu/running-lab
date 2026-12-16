@@ -31,8 +31,9 @@
       }
     }
     const {active, profiles, history, legacyHistory} = state;
+    const decisions=activities.filter(a=>a.audit).map(({id,profileId,audit})=>({id,profileId,audit}));
     const header = JSON.stringify({
-      format, version:3, archive, reported, state:{active, profiles, history, legacyHistory}, theme:manualTheme ?? null
+      format, version:3, decisions, archive, reported, state:{active, profiles, history, legacyHistory}, theme:manualTheme ?? null
     });
     const parts = [header.slice(0,-1), ',"files":['];
     for (const [index, {profileId, digest, name, blob}] of files.entries()) {
@@ -100,7 +101,9 @@
         const key=JSON.stringify([item.profileId,item.id]);
         if (reportedKeys.has(key)) throw new Error('历史运动标识重复。');
         reportedKeys.add(key);
-        reported.push({...historyModel.entry(item,detail,item.id),profileId:item.profileId});
+        const restored=historyModel.entry(item,detail,item.id);
+        if (item.workout) restored.workout=workoutAnalysis.validateGroups(item.workout,restored.analysis.elapsed);
+        reported.push({...restored,profileId:item.profileId});
       }
     }
     const fileKeys = new Set();
@@ -142,10 +145,22 @@
       for (const entry of entries) {
         if (!entry.identity) continue;
         const identity = JSON.stringify([item.profileId,entry.identity]);
-        if (identityKeys.has(identity)) throw new Error('备份包含重复的运动记录。');
+        if (payload.version<3 && identityKeys.has(identity)) throw new Error('备份包含重复的运动记录。');
         identityKeys.add(identity);
       }
       batches.push({file:{...batch.file, profileId:item.profileId}, entries});
+    }
+    if (payload.version===3) {
+      const index=new Map(reported.map(item=>[JSON.stringify([item.profileId,item.id]),item]));
+      for (const [i,batch] of batches.entries()) for (const entry of batch.entries) {
+        index.set(JSON.stringify([batch.file.profileId,payload.files[i].digest+':'+entry.index]),entry);
+      }
+      if (!Array.isArray(payload.decisions)) throw new Error('缺少合并记录。');
+      for (const {id,profileId,audit} of payload.decisions) {
+        const item=index.get(JSON.stringify([profileId,id]));
+        if (!item||item.audit||!audit) throw new Error('备份中的合并记录无效。');
+        item.audit=historyGroups.validate(audit);
+      }
     }
     if (!confirm('用此备份替换当前设备上所有档案、运动记录和计算历史？')) {
       status('已取消恢复。');

@@ -33,7 +33,17 @@ function table(name,rows) {
 
 async function load(file,source) {
   datasets=[];
-  if (source==='xlsx') {
+  if (source==='gpx'||source==='tcx') {
+    importScripts('./vendor/excel/saxen.js','./analysis-core.js','./history-tracks.js');
+    datasets.push({name:source.toUpperCase(),rows:historyTracks.parse(await file.text(),source,file.name)});
+  } else if (source==='csv') {
+    importScripts('./history-csv.js');
+    const bytes=await file.arrayBuffer();
+    let text;
+    try {text=new TextDecoder('utf-8',{fatal:true}).decode(bytes);}
+    catch {text=new TextDecoder('gb18030',{fatal:true}).decode(bytes);}
+    table('CSV',historyCsv.read(text));
+  } else if (source==='xlsx') {
     importScripts('./vendor/excel/excel.js');
     for (const item of await Excel.read(file,{worker:false})) table(item.sheet,item.data);
   } else {
@@ -62,6 +72,7 @@ self.onmessage=async ({data})=>{
       result=datasets[table].rows.slice(start,start+count).map(row=>{
         try {
           if (!object(row)) throw new Error('该行没有记录对象');
+          if (source==='gpx'||source==='tcx') return historyTracks.build(row,source).item;
           return historyModel.normalize(flatten(row),mapping,source,name);
         } catch(error) {return {error:error.message};}
       });

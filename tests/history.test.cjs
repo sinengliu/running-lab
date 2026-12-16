@@ -31,3 +31,34 @@ test('rejects calendar overflow and ambiguous numbers, maps units without changi
   assert.equal(info.distance,5000);
   assert.equal(raw['track.d'],5);
 });
+
+global.historyModel=model;
+global.localDay=t=>new Date(t).toISOString().slice(0,10);
+global.reportedTraining=require('../reported-core.js');
+const groups=require('../history-groups.js');
+const csv=require('../history-csv.js');
+test('only overlapping workout times qualify, including midnight crossings',()=>{
+  const a={start:Date.parse('2020-01-01T23:59:58Z'),distance:400,duration:120,sportId:'running'};
+  assert.equal(groups.matches(a,{...a,start:a.start+6000}),true);
+  assert.equal(groups.matches(a,{...a,start:a.start+125000}),false);
+  assert.equal(groups.matches(a,{...a,sportId:'cycling'}),false);
+  assert.equal(groups.matches(a,{...a,duration:null}),false);
+});
+test('prefer FIT, fill only missing values, retain both inputs and allow separation',()=>{
+  const a={id:'a',source:'fit',distance:5200,step:null},b={id:'b',source:'json',distance:5210,step:1};
+  groups.log(b,'merge','a'.repeat(32));
+  groups.log(a,'merge','a'.repeat(32));
+  const [merged]=groups.preferred([b,a]);
+  assert.equal(merged.id,a.id);
+  assert.equal(merged.step,1);
+  assert.equal(merged.distance,5200);
+  assert.equal(a.step,null);
+  groups.log(b,'unlink');
+  assert.equal(groups.preferred([b,a]).length,2);
+  assert.equal(b.audit.events.length,2);
+});
+test('quoted CSV preserves commas and line breaks, escapes spreadsheet formulas',()=>{
+  assert.deepEqual(csv.read('a,b\r\n"1,2","x\ny""z"'),[['a','b'],['1,2','x\ny"z']]);
+  assert.throws(()=>csv.read('"unfinished'));
+  assert.ok(csv.write([[' +3',-1]]).includes('"\' +3","-1"'));
+});

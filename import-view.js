@@ -1,13 +1,12 @@
 'use strict';
 
-(() => {
+const reportImport=(() => {
   const get = key => byId('record-'+key);
   const dialog = get('dialog');
   const input = get('images');
   const fields = {};
   let work, scanning = false;
   const formattedTime = (value,key) => key==='pace' ? formatPace(value).split(' ')[0] : formatTime(value);
-  const formats = {fit:'FIT',jpg:'截图',jpeg:'截图',png:'截图',webp:'截图',pdf:'PDF',gpx:'GPX',tcx:'TCX',csv:'CSV'};
   const status = message => setText('record-status',message);
 
   for (const [key,[label,,,unit]] of Object.entries(reportedTraining.fields)) {
@@ -33,7 +32,7 @@
 
   function open(source,owner,data={},review={}) {
     work = {source,owner};
-    get('label').value = source==='ocr'?'截图运动记录':'手动运动记录';
+    get('label').value = source==='pdf'?'PDF 运动记录':source==='ocr'?'截图运动记录':'手动运动记录';
     get('date').value = data.date&&paceZones.dayOK(data.date) ? data.date : source==='manual'?localDay(Date.now()):'';
     get('clock').value = data.clock??'';
     get('sport').value = data.sport??'running';
@@ -50,7 +49,7 @@
         (proposal?.alternatives.length?' 其他候选 '+proposal.alternatives.map(item=>timed?formattedTime(item,key):item).join(' / ')+'。':'');
     }
     const notes = [];
-    if (source==='ocr') {
+    if (source!=='manual') {
       if (!data.date||review.date?.low||review.clock?.low) notes.push('日期或时间置信度不足，请核对。');
       if (!data.sport||review.sport?.low) notes.push('运动项目请核对。');
       if (review.splits) notes.push('分段为低置信度候选，请逐行核对。');
@@ -74,11 +73,6 @@
     if (dataReady&&!dialog.open) open('manual',owner());
   });
   get('select-images').addEventListener('click',()=>{ if (dataReady&&!scanning) input.click(); });
-  get('future').addEventListener('change',event=>{
-    const type = event.target.value;
-    if (type) status(formats[type]+' 导入格式已预留，本版本尚未启用。');
-    event.target.value = '';
-  });
   input.addEventListener('change',async ()=>{
     const files = [...input.files];
     input.value = '';
@@ -102,6 +96,7 @@
   });
   get('cancel').addEventListener('click',()=>dialog.close());
   dialog.addEventListener('close',()=>{
+    work?.done?.(work.saved);
     work = null;
     get('form').reset();
   });
@@ -133,16 +128,25 @@
     try {
       const captured = work.owner;
       const entry = reportedTraining.entry(fieldsFromForm(),'reported:'+newProfileId());
+      entry.decision=entry.reported.standalone?{action:'separate'}:await historyGroups.choose(entry,await trainingDb.list(captured.id));
       const saved = await trainingDb.addReported(captured.id,captured.datasetId,entry);
       if (!saved) {
-        setText('record-review-status','当前档案有相近记录，优先使用 FIT。若确认是不同运动，可勾选「确认为不同运动」。');
+        setText('record-review-status','已跳过相近记录。可继续修改或取消。');
         return;
       }
-      if (profileStore.active===captured.id) await trainingRecords.reload(entry.id);
+      if (profileStore.active===captured.id) await trainingRecords.reload(entry.decision.target??entry.id);
+      work.saved=entry.decision.action;
       dialog.close();
       status('已保存至 '+captured.name+'。');
     } catch (error) {
       setText('record-review-status',error.message);
     } finally { get('save').disabled = false; }
   });
+  return {reviewPdf(file,owner,result) {
+    return new Promise(resolve=>{
+      open('pdf',{...owner,id:owner.profileId},result.data,result.review);
+      get('label').value=file.name.slice(0,100);
+      work.done=resolve;
+    });
+  }};
 })();

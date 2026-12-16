@@ -207,10 +207,33 @@ const trainingRecords = (() => {
     get('activity').hidden = false;
     get('activity-title').textContent = activity.sport + ' · ' + activity.file;
     const date = get('date');
-    date.textContent = activity.start === null ? '日期：' + missing : dates.format(activity.start);
+    date.textContent = activity.sourceTime??(activity.dateOnly||activity.reported&&!activity.reported.clock?historyModel.day(activity):activity.start === null ? '日期：' + missing : dates.format(activity.start));
     if (activity.start === null) date.removeAttribute('datetime');
     else date.dateTime = new Date(activity.start).toISOString();
-    const items = (activity.archive?historyModel.metrics(activity):activity.metrics).map(([label,value,source]) => {
+    const labels={import:'导入',merge:'确认合并',separate:'独立保存',unlink:'解除合并',annotate:'标记训练组',reparse:'重新解析',deletePeer:'删除补充来源'};
+    const members=activities.find(item=>item.members.includes(activity.id))?.members??[activity.id];
+    const sources=allActivities.filter(item=>members.includes(item.id));
+    get('changes').replaceChildren();
+    for (const item of sources) {
+      const p=document.createElement('p');
+      p.textContent=historyModel.types[item.source]+' · '+item.file+' · '+
+        (item.audit?.events.map(e=>dates.format(e.at)+' '+labels[e.action]).join(' / ')||'旧版记录');
+      get('changes').append(p);
+    }
+    if (activity.detail) {
+      const p=document.createElement('p');
+      const {origin,table,row,raw}=activity.detail;
+      p.textContent=[origin,table,'第 '+row+' 条',activity.trackCount?activity.trackCount+' 个采样 · '+raw.points.filter(point=>point.lat!=null&&point.lon!=null).length+' 个定位点':''].filter(Boolean).join(' · ');
+      get('changes').append(p);
+    }
+    get('unlink').hidden=members.length<2;
+    const metrics=activity.archive?historyModel.metrics(activity):[...activity.metrics];
+    for (const [key,source] of activity.supplements??[]) {
+      const [label,value]=historyModel.metrics(activity)[historyModel.numeric.indexOf(key)];
+      const index=metrics.findIndex(row=>row[0]===label);
+      metrics[index===-1?metrics.length:index]=[label,value,historyModel.types[source]+' 补充'];
+    }
+    const items = metrics.map(([label,value,source]) => {
       const tile = document.createElement('div');
       const title = document.createElement('dt');
       const data = document.createElement('dd');
@@ -235,10 +258,10 @@ const trainingRecords = (() => {
     analysisModel = activity.analysis ? fitAnalysis.timeline(activity.analysis) : null;
     distanceSeries = {};
     get('axis').disabled = !analysisModel?.distance;
-    get('curves').hidden = activity.source && activity.source !== 'fit';
+    get('curves').hidden = !activity.analysis && activity.source && activity.source !== 'fit';
     get('original').hidden = activity.source && activity.source !== 'fit';
     get('reparse').hidden = Boolean(activity.analysis || activity.source && activity.source !== 'fit');
-    get('source').textContent = activity.archive?historyModel.types[activity.source] : ({manual:'手动录入',ocr:'截图 OCR · 已确认'}[activity.source] ?? 'FIT 原始文件')+
+    get('source').textContent = activity.archive?historyModel.types[activity.source] : ({manual:'手动录入',pdf:'PDF · 已确认',ocr:'截图 OCR · 已确认'}[activity.source] ?? 'FIT 原始文件')+
       (activity.reported&&!activities.some(entry=>entry.id===activity.id)?' · 已匹配 FIT':'');
     resetWindow();
     document.dispatchEvent(new CustomEvent('training-selected', {detail:{activity, model:analysisModel}}));
@@ -252,7 +275,7 @@ const trainingRecords = (() => {
     const request = ++curveRequest;
     const profileId = loadedProfile;
     const datasetId = loadedDataset;
-    const entry = allActivities.find(activity => activity.id === id);
+    const entry = (get('include-matched').checked?allActivities:activities).find(activity => activity.id === id);
     activeActivity = null;
     get('activity').hidden = true;
     if (!entry) {
@@ -263,6 +286,7 @@ const trainingRecords = (() => {
       const curve = await trainingDb.curve(profileId, id);
       if (request !== curveRequest || datasetId !== profileStore.datasetId || profileId !== profileStore.active || !curve) return;
       activeActivity = {...entry, series:curve.series, analysis:curve.analysis, detail:curve.detail, datasetId};
+      if (entry.source==='tcx') activeActivity.splitRows=curve.detail.raw.splits;
       renderActivity(activeActivity);
     } catch (error) {
       if (request === curveRequest) showError(error);
@@ -280,12 +304,12 @@ const trainingRecords = (() => {
     const visible = list.filter(entry => {
       const day = historyModel.day(entry);
       return (!sport || entry.sport === sport)
-        && (!source || (entry.source ?? 'fit')===source)
+        && (!source || (entry.sources??[entry.source]).includes(source))
         && (!keyword || (entry.sport + ' ' + entry.file).toLocaleLowerCase().includes(keyword))
         && (!from || (day && day >= from)) && (!to || (day && day <= to));
     });
     selection.replaceChildren(...visible.map(entry => new Option(
-      (entry.start === null ? entry.sport : dates.format(entry.start) + ' · ' + entry.sport) + ' · ' + entry.file,
+      (entry.start === null ? entry.sport : (entry.sourceTime??(entry.dateOnly?historyModel.day(entry):dates.format(entry.start))) + ' · ' + entry.sport) + ' · ' + entry.file,
       entry.id
     )));
     const label = list.length
@@ -316,7 +340,7 @@ const trainingRecords = (() => {
       const entries = await trainingDb.list(profileId);
       if (request !== listRequest || datasetId !== profileStore.datasetId || profileId !== profileStore.active) return;
       allActivities = entries.map(historyModel.summary).sort((a,b) => (b.start ?? -Infinity) - (a.start ?? -Infinity));
-      activities = reportedTraining.preferred(allActivities);
+      activities = historyGroups.preferred(allActivities);
       loadedProfile = profileId;
       loadedDataset = datasetId;
       const sport = get('sport').value;
@@ -373,6 +397,10 @@ const trainingRecords = (() => {
     finally { get('reparse').disabled = false; }
   });
 
+  get('unlink').onclick=async()=>{
+    if (!activeActivity||!confirm('解除合并后，该记录将独立计入统计。继续？')) return;
+    try {await trainingDb.unlink(activeActivity);await reload(activeActivity.id);} catch(error) {showError(error);}
+  };
   get('delete').addEventListener('click', async () => {
     const activity = activeActivity;
     if (!activity || !confirm(activity.reported||activity.archive?'删除这条运动记录？':'删除这条运动记录？若同一 FIT 文件没有其他记录，原始文件也会删除。')) return;
@@ -399,6 +427,10 @@ const trainingRecords = (() => {
         }
         try {
           const batch = await decode(file);
+          const previous=await trainingDb.list(profileId);
+          for (const entry of batch.entries) {
+            entry.decision=previous.some(item=>item.id===entry.id)?{action:'skip'}:await historyGroups.choose(entry,previous);
+          }
           const outcome = await trainingDb.addFile(profileId, datasetId, batch.file, batch.entries);
           added += outcome.added;
           duplicates += outcome.duplicates;

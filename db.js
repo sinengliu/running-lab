@@ -14,13 +14,19 @@ const trainingDb = (() => {
       request.onupgradeneeded = event => {
         // Version 3 adds history details to curves and numeric activity fields without rewriting older rows.
         // Older app tabs must reopen after upgrading before they can write again.
-        if (event.oldVersion !== 0) return;
+        if (event.oldVersion !== 0) {
+          // Distinct files with equal rounded metrics can represent separate sessions.
+          const store=request.transaction.objectStore('activities');
+          store.deleteIndex('identity');
+          store.createIndex('identity',['profileId','identity']);
+          return;
+        }
         const db = request.result;
         db.createObjectStore('state');
         const activities = db.createObjectStore('activities', {keyPath:['profileId','id']});
         activities.createIndex('profile', 'profileId');
         activities.createIndex('file', ['profileId','digest']);
-        activities.createIndex('identity', ['profileId','identity'], {unique:true});
+        activities.createIndex('identity', ['profileId','identity']);
         db.createObjectStore('curves', {keyPath:['profileId','id']});
         db.createObjectStore('files', {keyPath:['profileId','digest']});
       };
@@ -83,6 +89,19 @@ const trainingDb = (() => {
     curves.add({profileId, id:entry.id, series, analysis, detail});
   }
 
+  async function importOne(stores,profileId,entry) {
+    const {decision={action:'import'},...saved}=entry;
+    if (decision.action==='merge') {
+      const target=await value(stores.activities.get([profileId,decision.target]));
+      if (!target||!historyGroups.matches(entry,target)) throw new Error('合并对象已变化，请重新预览。');
+      const group=target.audit?.group??newProfileId();
+      historyGroups.log(target,'merge',group,saved.id);
+      historyGroups.log(saved,'merge',group,target.id);
+      stores.activities.put(target);
+    } else historyGroups.log(saved,decision.action);
+    saveActivity(stores,profileId,saved);
+  }
+
   async function removeActivity(stores, profileId, id) {
     const key = [profileId, id];
     const entry = await value(stores.activities.get(key));
@@ -120,7 +139,14 @@ const trainingDb = (() => {
       const state=await value(stores.state.get('app'));
       checkDataset(state,datasetId);
       checkProfile(state,profileId);
-      for (const entry of entries) saveActivity(stores,profileId,entry);
+      for (const entry of entries) await importOne(stores,profileId,entry);
+    }),
+    unlink: (activity) => run(allStores,'readwrite',async stores=>{
+      checkDataset(await value(stores.state.get('app')),activity.datasetId);
+      const item=await value(stores.activities.get([activity.profileId,activity.id]));
+      if (!item) throw new Error('记录已变更，请重新选择。');
+      historyGroups.log(item,'unlink');
+      stores.activities.put(item);
     }),
     addFile: (profileId, datasetId, file, entries) => run(allStores, 'readwrite', async stores => {
       const state = await value(stores.state.get('app'));
@@ -131,8 +157,8 @@ const trainingDb = (() => {
       for (const entry of entries) {
         const existing = await value(activities.getKey([profileId,entry.id]));
         const sameTraining = entry.identity && await value(activities.index('identity').getKey([profileId,entry.identity]));
-        if (existing || sameTraining) continue;
-        saveActivity(stores, profileId, entry);
+        if (existing || entry.decision?.action==='skip' || sameTraining&&(!entry.decision||entry.decision.action==='import')) continue;
+        await importOne(stores, profileId, entry);
         added++;
       }
       if (added && !await value(files.getKey([profileId,file.digest]))) files.add({...file, profileId});
@@ -142,9 +168,8 @@ const trainingDb = (() => {
       const state = await value(stores.state.get('app'));
       checkDataset(state,datasetId);
       checkProfile(state,profileId);
-      const previous = await value(stores.activities.index('profile').getAll(profileId));
-      if (previous.some(item=>reportedTraining.matches(entry,item))) return false;
-      saveActivity(stores,profileId,entry);
+      if (entry.decision?.action==='skip') return false;
+      await importOne(stores,profileId,entry);
       return true;
     }),
     annotate: (activity, workout) => run(['state','activities'], 'readwrite', async stores => {
@@ -152,12 +177,16 @@ const trainingDb = (() => {
       const key = [activity.profileId,activity.id];
       const stored = await value(stores.activities.get(key));
       if (!stored || stored.reported) throw new Error('该 FIT 记录已不可用。');
+      historyGroups.log(stored,'annotate',stored.audit?.group);
       stores.activities.put({...stored,workout});
     }),
     enrich: (activity, parsed) => run(['state','activities','curves'], 'readwrite', async stores => {
       checkDataset(await value(stores.state.get('app')), activity.datasetId);
       const key = [activity.profileId,activity.id];
-      if (!await value(stores.activities.getKey(key))) throw new Error('运动记录已删除。');
+      const original=await value(stores.activities.get(key));
+      if (!original) throw new Error('运动记录已删除。');
+      historyGroups.log(original,'reparse',original.audit?.group);
+      stores.activities.put({...original,...Object.fromEntries(historyModel.numeric.map(k=>[k,parsed[k]])),schema:3});
       stores.curves.put({profileId:activity.profileId,id:activity.id,series:parsed.series,analysis:parsed.analysis});
     }),
     remove: (profileId, datasetId, id) => run(allStores, 'readwrite', async stores => {

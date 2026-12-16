@@ -31,6 +31,13 @@ const historyImport=(()=>{
   function configure() {
     const {columns}=job.tables[job.table];
     const mapping=job.mapping=historyModel.guess(columns);
+    const track=job.source==='tcx'||job.source==='gpx';
+    get('map-panel').hidden=track;
+    if (track) {
+      get('template').textContent='优先读取设备分圈汇总。轨迹计算值可在运动详情核对，缺少运动计时不会用经过时间替代。';
+      remap();
+      return;
+    }
     get('template').textContent=historyModel.isHuawei(columns)?
       '已匹配华为运动健康历史样本 · 公里、分钟、秒/公里、厘米。请核对预览。':
       '请核对列名与单位。未指定单位的数值默认以米和秒读取，日期可选择时间戳。';
@@ -73,6 +80,15 @@ const historyImport=(()=>{
         if (version!==revision) return;
         for (const info of part) rows.push({info,index:rows.length,action:info.error?'skip':'save'});
       }
+      const index=historyGroups.index(historyGroups.preferred((await trainingDb.list(job.profileId)).map(historyModel.summary)));
+      if (version!==revision) return;
+      for (const row of rows) {
+        if (row.info.error) continue;
+        row.info.id='history:'+newProfileId();
+        row.matches=index.candidates(row.info);
+        if (row.matches.length) row.action='skip';
+        else index.add(row.info);
+      }
       job.rows=rows;
       offset=0;
       render();
@@ -83,7 +99,9 @@ const historyImport=(()=>{
     const valid=rows.filter(r=>!r.info.error).length;
     const selected=rows.filter(r=>r.action!=='skip').length;
     note('共 '+rows.length+' 条 · 待写入 '+selected+' · 无效 '+(rows.length-valid)+' · 跳过 '+(valid-selected));
-    get('commit').disabled=!selected;
+    const suspects=rows.filter(r=>r.matches?.length).length;
+    if (suspects) note(get('note').textContent+' · 疑似重复 '+suspects+' 条（默认跳过，可合并或独立保存）');
+    get('commit').disabled=!valid;
   }
   function render() {
     const {rows}=job;
@@ -98,7 +116,11 @@ const historyImport=(()=>{
         tr.append(td);
       } else {
         const td=node('td','');
-        td.append(picker([['save','保存'],['skip','跳过']],row.action,v=>{row.action=v;counts();}));
+        const options=row.matches.length?[['skip','跳过相近记录'],['separate','独立保存'],
+          ...row.matches.map(entry=>['merge:'+entry.id,'合并 · '+historyGroups.describe(entry)])]:[['save','保存'],['skip','跳过']];
+        const pick=picker(options,row.action,v=>{row.action=v;counts();});
+        pick.setAttribute('aria-label','第 '+(row.index+1)+' 行操作');
+        td.append(pick);
         tr.append(td);
         for (const value of [historyModel.day(info)||'—',info.sport,info.warnings?.join('、')||'',
           ...historyModel.metrics(info).map(m=>m[1]),info.file]) tr.append(node('td',value));
@@ -120,6 +142,10 @@ const historyImport=(()=>{
     if (job.writing||profileStore.active!==profileId||profileStore.datasetId!==datasetId) {
       note('档案已变化，请取消后重试。');return;
     }
+    const skipped=new Set(rows.filter(row=>row.action==='skip').map(row=>row.info.id));
+    if (rows.some(row=>row.action.startsWith('merge:')&&skipped.has(row.action.slice(6)))) {
+      note('合并目标已跳过，请重新选择操作。');return;
+    }
     job.writing=true;
     get('editor').disabled=true;
     get('commit').disabled=get('cancel').disabled=true;
@@ -131,11 +157,15 @@ const historyImport=(()=>{
       for (let i=0;i<selected.length;i+=100) {
         const batch=selected.slice(i,i+100);
         const raw=await session.call({action:'raw',table,indices:batch.map(item=>item.index)});
-        const entries=batch.map(({info,index},n)=>historyModel.entry(info,
-          {raw:raw[n],origin:file.name,table:job.tables[table].name,row:index+1},'history:'+newProfileId()));
+        const entries=batch.map(({info,index,action},n)=>{
+          const item=historyModel.entry(info,{raw:raw[n],origin:file.name,table:job.tables[table].name,row:index+1},info.id);
+          item.decision=action.startsWith('merge:')?{action:'merge',target:action.slice(6)}:{action:action==='save'?'import':'separate'};
+          return item;
+        });
         await trainingDb.importBatch(profileId,datasetId,entries);
         written+=entries.length;
         totals.saved+=entries.length;
+        totals.merged+=entries.filter(e=>e.decision.action==='merge').length;
         note('正在保存 '+written+' / '+selected.length+' 条…');
         await tick();
       }
@@ -147,8 +177,17 @@ const historyImport=(()=>{
 
   async function preview(file,owner,totals) {
     const source=file.name.split('.').at(-1).toLowerCase();
-    if (!['json','xlsx'].includes(source)) throw new Error('不支持该格式。');
+    if (!['json','xlsx','csv','gpx','tcx','pdf'].includes(source)) throw new Error('不支持该格式。');
     if (file.size>64*1024*1024) throw new Error('请拆分为每个不超过 64 MB 的文件。');
+    if (source==='pdf') {
+      const result=await pdfReview(file,status);
+      const action=await reportImport.reviewPdf(file,owner,result);
+      if (action) {
+        totals.saved++;
+        if (action==='merge') totals.merged++;
+      } else totals.cancelled++;
+      return;
+    }
     const session=workerSession();
     try {
       const tables=await session.call({action:'load',file,source});
@@ -170,7 +209,7 @@ const historyImport=(()=>{
     if (!files.length||!dataReady||get('choose').disabled) return;
     const {id:profileId,name}=activeProfile();
     const owner={profileId,name,datasetId:profileStore.datasetId};
-    const totals={saved:0,failed:0,skipped:0,cancelled:0,errors:[]};
+    const totals={saved:0,merged:0,failed:0,skipped:0,cancelled:0,errors:[]};
     get('choose').disabled=true;
     try {
       for (const [index,file] of files.entries()) {
@@ -179,7 +218,7 @@ const historyImport=(()=>{
         catch(error) {totals.errors.push(file.name+' · '+error.message);}
       }
       await trainingRecords.reload();
-      status(name+' · 写入 '+totals.saved+' · 跳过 '+totals.skipped+' · 失败 '+totals.failed+
+      status(name+' · 写入 '+totals.saved+' · 其中合并 '+totals.merged+' · 跳过 '+totals.skipped+' · 失败 '+totals.failed+
         ' 条 · 取消 '+totals.cancelled+' 个文件'+(totals.errors.length?' · 文件错误 '+totals.errors.join(' / '):''));
     } finally {get('choose').disabled=false;}
   };

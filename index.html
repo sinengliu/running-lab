@@ -136,20 +136,14 @@ button:disabled{opacity:.55;cursor:default}
     <button class="secondary primary" type="button" id="lab-import" disabled>导入 FIT 文件</button>
     <input type="file" accept=".fit,application/vnd.ant.fit,application/octet-stream" multiple id="lab-file" hidden>
     <button class="secondary" type="button" id="archive-choose" disabled>导入历史数据</button>
-    <input type="file" accept=".json,.xlsx" multiple id="archive-files" hidden>
+    <input type="file" accept=".json,.xlsx,.csv,.gpx,.tcx,.pdf" multiple id="archive-files" hidden>
     <button class="secondary" type="button" id="record-select-images" disabled>导入运动截图</button>
     <button class="secondary" type="button" id="record-manual" disabled>手动录入</button>
     <input type="file" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp" multiple id="record-images" hidden>
   </div>
-  <p class="hint" id="archive-formats">历史数据支持华为运动健康 JSON、常规 JSON 和 Excel（XLSX）。逐个文件预览后保存。</p>
+  <p class="hint" id="archive-formats">历史数据支持华为运动健康 JSON、常规 JSON、Excel（XLSX）、CSV、GPX、TCX 和 PDF。逐个文件预览后保存，每份 PDF 对应一次运动。</p>
   <p id="archive-status" class="feedback" role="status"></p>
   <p id="record-status" class="feedback" role="status"></p>
-  <details class="lab-about"><summary>其他导入格式</summary>
-    <label class="control">计划支持<select id="record-future">
-      <option value="">选择预留格式</option><option value="pdf">PDF</option><option value="gpx">GPX</option>
-      <option value="tcx">TCX</option><option value="csv">CSV</option>
-    </select></label>
-  </details>
   <p id="lab-status" class="feedback" role="status"></p>
   <ul id="lab-messages" class="lab-messages" hidden></ul>
   <details id="lab-filters">
@@ -158,12 +152,21 @@ button:disabled{opacity:.55;cursor:default}
       <div class="controls">
         <label class="control">文件名或项目<input type="search" id="lab-search"></label>
         <label class="control">运动项目<select id="lab-sport"><option value="">全部项目</option></select></label>
-        <label class="control">数据来源<select id="lab-source-filter"><option value="">全部来源</option><option value="fit">FIT</option><option value="ocr">截图 OCR</option><option value="manual">手动录入</option><option value="json">JSON</option><option value="xlsx">Excel</option></select></label>
+        <label class="control">数据来源<select id="lab-source-filter"><option value="">全部来源</option><option value="fit">FIT</option><option value="ocr">截图 OCR</option><option value="manual">手动录入</option><option value="json">JSON</option><option value="xlsx">Excel</option><option value="csv">CSV</option><option value="gpx">GPX</option><option value="tcx">TCX</option><option value="pdf">PDF</option></select></label>
         <label class="control">起始日期<input type="date" id="lab-from"></label>
         <label class="control">结束日期<input type="date" id="lab-to"></label>
       </div>
-      <label class="record-check" id="lab-matched-filter" hidden><input type="checkbox" id="lab-include-matched">显示已匹配 FIT 的补充记录</label>
+      <label class="record-check" id="lab-matched-filter" hidden><input type="checkbox" id="lab-include-matched">分别查看已合并的原始记录</label>
       <button type="button" class="secondary inline-action" id="lab-clear">清除筛选</button>
+    </div>
+  </details>
+  <details class="analysis-card"><summary>导出当前档案的全部运动汇总</summary>
+    <p class="hint">每次运动导出一行，包含日期、名称及指标。迁移原始数据和档案请使用完整备份。</p>
+    <div class="lab-actions" id="archive-export">
+      <button class="secondary" data-export="json">JSON</button>
+      <button class="secondary" data-export="csv">CSV</button>
+      <button class="secondary" data-export="xlsx">Excel</button>
+      <span role="status"></span>
     </div>
   </details>
   <p id="lab-count" class="hint" role="status"></p>
@@ -179,6 +182,10 @@ button:disabled{opacity:.55;cursor:default}
       <button type="button" class="secondary" id="lab-reparse" hidden>重新解析历史 FIT</button>
       <button type="button" class="secondary" id="lab-delete">删除记录</button>
     </div>
+    <details class="analysis-card" id="lab-audit"><summary>数据来源与变更记录</summary>
+      <div id="lab-changes"></div>
+      <button class="secondary" id="lab-unlink" hidden>解除本条记录的合并</button>
+    </details>
     <dl id="lab-metrics" class="lab-metrics"></dl>
     <p class="hint" id="lab-metric-note"></p>
     <details class="analysis-card" id="lab-splits">
@@ -514,6 +521,20 @@ button:disabled{opacity:.55;cursor:default}
 </section>
 
 </main>
+<dialog id="duplicate-dialog">
+  <form method="dialog">
+    <h2>发现相近的运动</h2>
+    <p id="duplicate-title"></p>
+    <label class="control">对照记录<select id="duplicate-target"></select></label>
+    <p id="duplicate-description"></p>
+    <p class="hint">确认合并后保留每个来源，优先展示 FIT，合计只算一次。不同运动可独立保存。</p>
+    <div class="lab-actions">
+      <button class="secondary primary" value="merge">确认合并</button>
+      <button class="secondary" value="separate">独立保存</button>
+      <button class="secondary" value="skip" autofocus>跳过</button>
+    </div>
+  </form>
+</dialog>
 <dialog id="archive-dialog" aria-labelledby="archive-heading">
   <h2 id="archive-heading">导入预览</h2>
   <p class="hint" id="archive-title"></p>
@@ -576,6 +597,7 @@ button:disabled{opacity:.55;cursor:default}
 <script src="./pace-zones.js"></script>
 <script src="./reported-core.js"></script>
 <script src="./history-model.js"></script>
+<script src="./history-groups.js"></script>
 <script src="./db.js"></script>
 <script>
 const byId = id => document.getElementById(id);
@@ -1297,7 +1319,11 @@ var RunningLabFit=(()=>{var ia=Object.create;var Ce=Object.defineProperty;var na
 <script src="./screenshot-parse.js"></script>
 <script src="./screenshot-ocr.js"></script>
 <script src="./import-view.js"></script>
+<script src="./history-tracks.js"></script>
+<script src="./history-csv.js"></script>
+<script src="./history-pdf.js"></script>
 <script src="./history-import.js"></script>
+<script src="./history-export.js"></script>
 <script src="./backup.js"></script>
 <script src="./stats.js"></script>
 <script src="./pace-settings.js"></script>

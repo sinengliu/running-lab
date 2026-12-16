@@ -95,3 +95,7 @@ main { padding-bottom: calc(164px + env(safe-area-inset-bottom)); }
 #archive-mapping { align-items:start; }
 #archive-status { overflow-wrap:anywhere; }
 @media (min-width:720px) { #archive-mapping {grid-template-columns:repeat(3,minmax(0,1fr));} }
+#duplicate-dialog { width:min(520px,calc(100% - 24px)); border:1px solid var(--line); border-radius:16px; background:var(--card); color:var(--ink); overflow-wrap:anywhere; }
+#duplicate-dialog::backdrop { background:#101913b8; }
+#lab-changes { font-size:14px; overflow-wrap:anywhere; }
+#archive-body select { max-width:240px; }

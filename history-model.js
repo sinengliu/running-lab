@@ -112,7 +112,10 @@ const historyModel = (() => {
     if (info.sportId==='running'&&['户外跑步','室内跑步','越野跑'].includes(get('sport'))) info.sport=get('sport');
     if (start!==null && typeof get('start')==='string' && mapping.start.unit==='date') {
       const dated=/^(\d{4}-\d{2}-\d{2})/.exec(get('start'));
-      if (dated) info.sourceDay=dated[1];
+      if (dated) {
+        info.sourceDay=dated[1];
+        info.sourceTime=get('start').trim();
+      }
       if (mapping.start.column==='startTime'&&isHuawei(Object.keys(row))&&info.sourceDay!==row.date) warnings.push('日期与开始时间不一致');
     }
     for (const key of numeric) {
@@ -150,6 +153,7 @@ const historyModel = (() => {
       dateOnly:info.dateOnly===true,file:info.file,heartCounts:{},maxTime:0};
     for (const key of numeric) item[key]=info[key]??null;
     if (info.sourceDay && stamp(info.sourceDay)!==null && /^\d{4}-\d{2}-\d{2}$/.test(info.sourceDay)) item.sourceDay=info.sourceDay;
+    if (typeof info.sourceTime==='string'&&info.start!==null&&stamp(info.sourceTime)===info.start) item.sourceTime=info.sourceTime;
     if (Array.isArray(info.warnings)) item.warnings=info.warnings.filter(x=>typeof x==='string');
     if (Array.isArray(info.computed)) item.computed=info.computed.filter(x=>numeric.includes(x));
     return item;
@@ -158,6 +162,10 @@ const historyModel = (() => {
   function entry(info,detail,id) {
     if (!detail||typeof detail!=='object'||!detail.raw||typeof detail.raw!=='object'||
         typeof detail.origin!=='string') throw new Error('缺少来源记录。');
+    if (info.source==='tcx'||info.source==='gpx') {
+      const {item,series,analysis}=historyTracks.build(detail.raw,info.source);
+      return {...item,series,analysis,detail,id};
+    }
     return {...validate(info),detail,id,series:{}};
   }
   function metrics(info) {
