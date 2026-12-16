@@ -15,11 +15,12 @@
   }
 
   async function exportBackup() {
-    const {state, activities, files} = await trainingDb.snapshot();
+    const {state, activities, files, archive} = await trainingDb.snapshot();
     const retained = new Map();
     const reported = [];
     const workouts = new Map();
-    for (const {profileId, digest, index, id, reported:summary, workout} of activities) {
+    for (const {profileId, digest, index, id, reported:summary, workout, archive:isHistory} of activities) {
+      if (isHistory) continue;
       if (summary) { reported.push({profileId,id,summary}); continue; }
       const key = JSON.stringify([profileId, digest]);
       if (!retained.has(key)) retained.set(key, []);
@@ -30,8 +31,9 @@
       }
     }
     const {active, profiles, history, legacyHistory} = state;
+    const decisions=activities.filter(a=>a.audit).map(({id,profileId,audit})=>({id,profileId,audit}));
     const header = JSON.stringify({
-      format, version:2, reported, state:{active, profiles, history, legacyHistory}, theme:manualTheme ?? null
+      format, version:3, decisions, archive, reported, state:{active, profiles, history, legacyHistory}, theme:manualTheme ?? null
     });
     const parts = [header.slice(0,-1), ',"files":['];
     for (const [index, {profileId, digest, name, blob}] of files.entries()) {
@@ -44,7 +46,7 @@
     }
     parts.push(']}');
     saveDownload(new Blob(parts, {type:'application/json'}), 'running-lab-' + localDay(Date.now()) + '.json');
-    status('已生成完整备份，包含 ' + files.length + ' 个原始 FIT 文件、' + reported.length + ' 条确认记录。');
+    status('已生成完整备份，包含 ' + files.length + ' 个原始 FIT 文件、' + reported.length + ' 条确认记录、' + archive.length + ' 条历史记录。');
   }
 
   function validateState(state) {
@@ -74,7 +76,7 @@
   async function restoreBackup(file) {
     let payload;
     try { payload = JSON.parse(await file.text()); } catch { throw new Error('无法读取完整备份 JSON。'); }
-    if (payload?.format !== format || ![1,2].includes(payload.version) || !Array.isArray(payload.files)
+    if (payload?.format !== format || ![1,2,3].includes(payload.version) || !Array.isArray(payload.files)
         || ![null,'dark','light'].includes(payload.theme)) {
       throw new Error('请选择 Running Lab 导出的完整备份。');
     }
@@ -92,6 +94,18 @@
       reportedKeys.add(key);
       return {...reportedTraining.entry(item.summary,item.id),profileId:item.profileId};
     });
+    if (payload.version===3) {
+      if (!Array.isArray(payload.archive)) throw new Error('备份缺少历史运动数据。');
+      for (const {item,detail} of payload.archive) {
+        if (!profileIds.has(item?.profileId)||!/^history:[a-f0-9]{32}$/.test(item?.id)) throw new Error('历史运动标识无效。');
+        const key=JSON.stringify([item.profileId,item.id]);
+        if (reportedKeys.has(key)) throw new Error('历史运动标识重复。');
+        reportedKeys.add(key);
+        const restored=historyModel.entry(item,detail,item.id);
+        if (item.workout) restored.workout=workoutAnalysis.validateGroups(item.workout,restored.analysis.elapsed);
+        reported.push({...restored,profileId:item.profileId});
+      }
+    }
     const fileKeys = new Set();
     const identityKeys = new Set();
     const batches = [];
@@ -131,10 +145,22 @@
       for (const entry of entries) {
         if (!entry.identity) continue;
         const identity = JSON.stringify([item.profileId,entry.identity]);
-        if (identityKeys.has(identity)) throw new Error('备份包含重复的运动记录。');
+        if (payload.version<3 && identityKeys.has(identity)) throw new Error('备份包含重复的运动记录。');
         identityKeys.add(identity);
       }
       batches.push({file:{...batch.file, profileId:item.profileId}, entries});
+    }
+    if (payload.version===3) {
+      const index=new Map(reported.map(item=>[JSON.stringify([item.profileId,item.id]),item]));
+      for (const [i,batch] of batches.entries()) for (const entry of batch.entries) {
+        index.set(JSON.stringify([batch.file.profileId,payload.files[i].digest+':'+entry.index]),entry);
+      }
+      if (!Array.isArray(payload.decisions)) throw new Error('缺少合并记录。');
+      for (const {id,profileId,audit} of payload.decisions) {
+        const item=index.get(JSON.stringify([profileId,id]));
+        if (!item||item.audit||!audit) throw new Error('备份中的合并记录无效。');
+        item.audit=historyGroups.validate(audit);
+      }
     }
     if (!confirm('用此备份替换当前设备上所有档案、运动记录和计算历史？')) {
       status('已取消恢复。');

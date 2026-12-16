@@ -9,7 +9,7 @@
     const state = await trainingDb.initialize(migrateProfileState());
     dataReady = true;
     applyProfileState(state, true);
-    for (const id of ['active-athlete','lab-import','record-manual','record-select-images','backup-export','backup-import']) byId(id).disabled = false;
+    for (const id of ['active-athlete','lab-import','archive-choose','record-manual','record-select-images','backup-export','backup-import']) byId(id).disabled = false;
     loading.hidden = true;
   } catch (error) {
     loading.textContent = '无法打开本地数据库，请检查浏览器的存储权限。' + error.message;

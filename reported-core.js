@@ -15,7 +15,7 @@ const reportedTraining = (() => {
     return input.split(':').map(Number).reduce((sum,item)=>60*sum+item,0);
   };
   function validate(record) {
-    if (!record || !['ocr','manual'].includes(record.source) ||
+    if (!record || !['ocr','manual','pdf'].includes(record.source) ||
         !['running','walking','cycling','swimming','hiking','unknown'].includes(record.sport) ||
         typeof record.label!=='string' || !record.label.trim() || record.label.trim().length>100 ||
         !paceZones.dayOK(record.date) || typeof record.clock!=='string' ||
@@ -54,7 +54,7 @@ const reportedTraining = (() => {
   function preferred(entries) {
     const fits = new Map();
     for (const entry of entries) {
-      if (entry.reported || entry.start===null) continue;
+      if (entry.reported || entry.archive || entry.start===null) continue;
       const date = localDay(entry.start);
       if (!fits.has(date)) fits.set(date,[]);
       fits.get(date).push(entry);
@@ -68,7 +68,7 @@ const reportedTraining = (() => {
     const start = +new Date(reported.date+'T'+(reported.clock||'00:00'));
     if (!Number.isFinite(start)) throw new Error('无法读取运动日期。');
     const sports = {running:'跑步',walking:'步行',cycling:'骑行',swimming:'游泳',hiking:'徒步',unknown:'运动记录'};
-    const source = reported.source==='ocr'?'截图 OCR · 用户确认':'手动录入';
+    const source = reported.source==='pdf'?'PDF · 用户确认':reported.source==='ocr'?'截图 OCR · 用户确认':'手动录入';
     const metrics = Object.entries(fields).map(([key,[name,,,unit]])=>{
       const value = reported[key] ?? (key==='pace'?1000*reported.time/reported.distance:null);
       const shown = value===null?'无数据':key==='pace'?formatPace(value):

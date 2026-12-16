@@ -78,3 +78,37 @@ main { padding-bottom: calc(164px + env(safe-area-inset-bottom)); }
 #record-dialog textarea { width: 100%; min-height: 84px; border: 1px solid var(--line); border-radius: 10px; background: var(--field); color: var(--ink); padding: 8px; font: inherit; font-size: 16px; }
 #record-fields small { color: var(--error); }
 .record-check { min-height: 44px; display: flex; align-items: center; gap: 8px; font-size: 14px; }
+
+#archive-dialog {
+  width:min(920px,calc(100% - 16px)); max-height:94dvh; padding:14px 14px 0;
+  background:var(--card); color:var(--ink); border:1px solid var(--line); border-radius:16px;
+  overflow:auto; overscroll-behavior:contain; overflow-wrap:anywhere;
+}
+#archive-dialog::backdrop { background:#101913b8; }
+#archive-dialog h2 { margin:0; }
+#archive-editor { border:0; min-width:0; padding:0; margin:0; }
+#archive-dialog .analysis-table { max-height:42dvh; }
+#archive-dialog th { position:sticky; top:0; background:var(--card); }
+#archive-body select { background:var(--field); color:var(--ink); border:1px solid var(--line); border-radius:8px; min-height:42px; }
+.archive-footer { position:sticky; bottom:0; background:var(--card); padding:8px 0 12px; }
+.archive-footer p { font-size:14px; margin:0; }
+#archive-mapping { align-items:start; }
+#archive-status { overflow-wrap:anywhere; }
+@media (min-width:720px) { #archive-mapping {grid-template-columns:repeat(3,minmax(0,1fr));} }
+#duplicate-dialog { width:min(520px,calc(100% - 24px)); border:1px solid var(--line); border-radius:16px; background:var(--card); color:var(--ink); overflow-wrap:anywhere; }
+#duplicate-dialog::backdrop { background:#101913b8; }
+#lab-changes { font-size:14px; overflow-wrap:anywhere; }
+#archive-body select { max-width:240px; }
+#quality-dialog { width:min(650px,calc(100% - 22px)); max-height:90dvh; border:1px solid var(--line); border-radius:16px; background:var(--card); color:var(--ink); overflow-wrap:anywhere; }
+#quality-dialog::backdrop { background:#101913b8; }
+#quality-dialog .v4-toolbar { justify-content:space-between; align-items:center; position:sticky; top:-16px; background:var(--card); padding:8px 0; }
+#quality-dialog h2 { margin:0; font-size:20px; }
+#quality-list article { padding:12px 0; border-top:1px solid var(--line); }
+#quality-list button, .report-link { display:block; width:100%; text-align:left; white-space:normal; overflow-wrap:anywhere; line-height:1.5; padding:10px; }
+#stats-report summary { cursor:pointer; padding:12px 0; }
+#stats-table button { color:var(--ink); background:var(--field); border:1px solid var(--line); border-radius:8px; }
+#stats-drill { scroll-margin-top:20px; }
+#panel-stats .stat-chart { cursor:pointer; }
+#archive-body small { display:block; color:var(--muted); font-variant-numeric:tabular-nums; }
+#archive-body td:nth-child(5) { max-width:200px; white-space:normal; color:var(--error); }
+#archive-dialog .v4-toolbar small { color:var(--muted); }

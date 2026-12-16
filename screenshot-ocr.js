@@ -148,7 +148,7 @@ const screenshotOcr = (() => {
     } finally {strip.width=strip.height=1;}
   }
 
-  async function scan(files,status) {
+  async function scan(files,status,initialPages=[]) {
     if (!document.querySelector('link[rel=manifest]')) throw new Error('请在站点或 PWA 内使用截图 OCR。离线 HTML 支持手动录入。');
     if (files.length>12) throw new Error('一次最多合并 12 张截图。');
     for (const file of files) {
@@ -162,7 +162,7 @@ const screenshotOcr = (() => {
       langPath:base.href,workerBlobURL:false,cacheMethod:'none',
       errorHandler:()=>{}
     });
-    const pages=[];
+    const pages=[...initialPages];
     try {
       await worker.setParameters({tessedit_pageseg_mode:'6',preserve_interword_spaces:'1'});
       for (const [i,file] of files.entries()) {

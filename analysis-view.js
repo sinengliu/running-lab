@@ -150,11 +150,12 @@
           row.cumulativeTime = elapsed;
           previousEnd = row.end;
         }
-      } else if (activity.reported?.splits?.length) {
+      } else if ((activity.reported?.splits??activity.splitRows)?.length) {
         let cumulative = 0, cumulativeTime = 0;
-        rows = activity.reported.splits.map((row,i)=>({
-          ...row, number:i+1, cumulative:(cumulative+=row.distance), cumulativeTime:(cumulativeTime+=row.time),
-          pace:1000*row.time/row.distance
+        rows = (activity.reported?.splits??activity.splitRows).map((row,i)=>({
+          ...row, number:i+1, cumulative:(cumulative=Number.isFinite(row.distance)&&cumulative!==null?cumulative+row.distance:null),
+          cumulativeTime:(cumulativeTime=Number.isFinite(row.time)&&cumulativeTime!==null?cumulativeTime+row.time:null),
+          pace:row.time>0&&row.distance>0?1000*row.time/row.distance:null
         }));
       }
       get('status').textContent = rows.length ? rows.length+' 个分段' :
@@ -363,7 +364,7 @@
     const total = fitAnalysis.summarize(model,...workoutBounds());
     const keys = ['cadence','maxCadence','step','vertical','verticalRatio','contact','balance'];
     tiles(el('analysis-form-values'), columns.filter(col=>keys.includes(col[0])).map(col=>[col[1],formatColumn(total,col)]));
-    el('analysis-form-note').textContent = '按有效采样时间加权。'+activity.cadenceUnit.trim()+'为当前 FIT 步频单位；步幅统一使用单步长度。';
+    el('analysis-form-note').textContent = '按有效采样时间加权。'+activity.cadenceUnit.trim()+'为当前记录步频单位；步幅统一使用单步长度。';
   }
 
   function intervals() {
@@ -508,7 +509,7 @@
     localRange = null;
     for (const id of sections) el(id).hidden = !model;
     get('options').hidden = !model;
-    el('lab-splits').hidden = !model&&!activity.reported?.splits?.length;
+    el('lab-splits').hidden = !model&&!(activity.reported?.splits??activity.splitRows)?.length;
     if (!model&&el('lab-splits').hidden) return;
     if (model) {
       get('mode').value = model.distance>0?'1000':'time';
@@ -521,7 +522,7 @@
         groupsSource = '已保存的用户标记';
       } else detectGroups();
       el('rep-status').textContent = '';
-    } else setText('split-source','截图或手动确认的分段汇总。缺少 FIT 时间序列，曲线、区间和专项分析不可用。');
+    } else setText('split-source','来源文件或手动确认的分段汇总。缺少有效时间序列，曲线、区间和专项分析不可用。');
     el('lab-splits').open = true;
     refreshSplits();
     refreshAnalyses();

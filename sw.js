@@ -2,12 +2,13 @@
 
 const scope = new URL(self.registration.scope);
 const prefix = 'running-lab-shell:' + scope.pathname + ':';
-const cacheName = prefix + '4.1.0-r2';
+const cacheName = prefix + '4.2.0';
 const url = path => new URL(path, scope).href;
 const shell = [
-  'index.html', 'db.js', 'activities.js', 'backup.js', 'stats.js', 'app.js', 'pwa.js',
+  'index.html', 'db.js', 'activities.js', 'backup.js', 'history-stats.js','quality.js','stats.js', 'app.js', 'pwa.js',
   'analysis-core.js','analysis-view.js','specialty.js','pace-zones.js','pace-settings.js','reported-core.js',
   'screenshot-parse.js','screenshot-ocr.js','import-view.js',
+  'history-model.js','history-groups.js','history-import.js','history-export.js','history-worker.js','history-csv.js','history-tracks.js','vendor/excel/saxen.js','history-pdf.js','vendor/pdf/pdf.min.mjs','vendor/pdf/pdf.worker.min.mjs','vendor/excel/excel.js',
   'v4.css', 'manifest.json', 'icons/icon-192.png', 'icons/icon-512.png',
   'icons/maskable-512.png', 'versions/v3/index.html'
 ].map(url);
