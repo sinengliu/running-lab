@@ -77,6 +77,17 @@ const trainingDb = (() => {
     if (state?.datasetId !== datasetId) throw new Error('完整备份已恢复，请重新发起操作。');
   }
 
+  // The preview and its commit may be minutes apart. Reject stale duplicate
+  // decisions rather than silently adding a second copy from another tab.
+  const revisionKey=id=>['revision',id];
+  async function bump(stores,profileId,expected) {
+    const key=revisionKey(profileId);
+    const current=await value(stores.state.get(key))??0;
+    if (expected!==undefined&&expected!==current) throw new Error('预览后记录已变化，请重新选择文件核对。');
+    stores.state.put(current+1,key);
+    return current+1;
+  }
+
   function checkProfile(state, profileId) {
     if (!state.profiles.some(profile => profile.id === profileId)) {
       throw new Error('档案已变更，请重新选择档案。');
@@ -126,6 +137,7 @@ const trainingDb = (() => {
       checkDataset(previous, datasetId);
       const next = change(previous);
       if (deleteProfileId) {
+        stores.state.delete(revisionKey(deleteProfileId));
         const entries = await value(stores.activities.index('profile').getAll(deleteProfileId));
         for (const entry of entries) await removeActivity(stores, deleteProfileId, entry.id);
       }
@@ -135,23 +147,52 @@ const trainingDb = (() => {
     list: profileId => run(['activities'], 'readonly', stores => value(stores.activities.index('profile').getAll(profileId))),
     curve: (profileId, id) => run(['curves'], 'readonly', stores => value(stores.curves.get([profileId,id]))),
     rawFile: (profileId, digest) => run(['files'], 'readonly', stores => value(stores.files.get([profileId,digest]))),
-    importBatch: (profileId,datasetId,entries) => run(allStores,'readwrite',async stores=>{
+    reviewSnapshot: profileId=>run(['state','activities'],'readonly',async stores=>{
+      const [entries,revision]=await Promise.all([value(stores.activities.index('profile').getAll(profileId)),
+        value(stores.state.get(revisionKey(profileId)))]);
+      return {entries,revision:revision??0};
+    }),
+    importBatch: (profileId,datasetId,entries,revision) => run(allStores,'readwrite',async stores=>{
       const state=await value(stores.state.get('app'));
       checkDataset(state,datasetId);
       checkProfile(state,profileId);
+      const next=await bump(stores,profileId,revision);
       for (const entry of entries) await importOne(stores,profileId,entry);
+      return next;
     }),
     unlink: (activity) => run(allStores,'readwrite',async stores=>{
       checkDataset(await value(stores.state.get('app')),activity.datasetId);
       const item=await value(stores.activities.get([activity.profileId,activity.id]));
       if (!item) throw new Error('记录已变更，请重新选择。');
+      await bump(stores,activity.profileId);
       historyGroups.log(item,'unlink');
       stores.activities.put(item);
     }),
-    addFile: (profileId, datasetId, file, entries) => run(allStores, 'readwrite', async stores => {
+    mergeExisting: (profileId,datasetId,first,second)=>run(allStores,'readwrite',async stores=>{
+      checkDataset(await value(stores.state.get('app')),datasetId);
+      const a=await value(stores.activities.get([profileId,first]));
+      const b=await value(stores.activities.get([profileId,second]));
+      if (!a||!b||first===second||!historyGroups.matches(a,b)) throw new Error('记录已变化，请刷新后核对。');
+      const group=a.audit?.group??b.audit?.group??newProfileId();
+      const prior=b.audit?.group;
+      if (prior&&prior!==group) {
+        const siblings=await value(stores.activities.index('profile').getAll(profileId));
+        for (const peer of siblings) if (peer.id!==second&&peer.audit?.group===prior) {
+          historyGroups.log(peer,'merge',group,first);
+          stores.activities.put(peer);
+        }
+      }
+      historyGroups.log(a,'merge',group,second);
+      historyGroups.log(b,'merge',group,first);
+      stores.activities.put(a);
+      stores.activities.put(b);
+      await bump(stores,profileId);
+    }),
+    addFile: (profileId, datasetId, file, entries, revision) => run(allStores, 'readwrite', async stores => {
       const state = await value(stores.state.get('app'));
       checkDataset(state, datasetId);
       checkProfile(state, profileId);
+      await bump(stores,profileId,revision);
       const {activities, files} = stores;
       let added = 0;
       for (const entry of entries) {
@@ -164,11 +205,12 @@ const trainingDb = (() => {
       if (added && !await value(files.getKey([profileId,file.digest]))) files.add({...file, profileId});
       return {added, duplicates:entries.length-added};
     }),
-    addReported: (profileId, datasetId, entry) => run(allStores, 'readwrite', async stores => {
+    addReported: (profileId, datasetId, entry, revision) => run(allStores, 'readwrite', async stores => {
       const state = await value(stores.state.get('app'));
       checkDataset(state,datasetId);
       checkProfile(state,profileId);
       if (entry.decision?.action==='skip') return false;
+      await bump(stores,profileId,revision);
       await importOne(stores,profileId,entry);
       return true;
     }),
@@ -185,12 +227,14 @@ const trainingDb = (() => {
       const key = [activity.profileId,activity.id];
       const original=await value(stores.activities.get(key));
       if (!original) throw new Error('运动记录已删除。');
+      await bump(stores,activity.profileId);
       historyGroups.log(original,'reparse',original.audit?.group);
       stores.activities.put({...original,...Object.fromEntries(historyModel.numeric.map(k=>[k,parsed[k]])),schema:3});
       stores.curves.put({profileId:activity.profileId,id:activity.id,series:parsed.series,analysis:parsed.analysis});
     }),
     remove: (profileId, datasetId, id) => run(allStores, 'readwrite', async stores => {
       checkDataset(await value(stores.state.get('app')), datasetId);
+      await bump(stores,profileId);
       await removeActivity(stores, profileId, id);
     }),
     snapshot: () => run(allStores, 'readonly', async stores => {

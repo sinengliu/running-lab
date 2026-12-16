@@ -2,7 +2,7 @@
   "id": "./",
   "name": "Running Lab 跑步实验室",
   "short_name": "Running Lab",
-  "description": "在本地保存 FIT 运动记录并查看训练统计。",
+  "description": "本地导入历史运动记录，查看分段分析、数据质量与训练趋势。",
   "lang": "zh-CN",
   "start_url": "./",
   "scope": "./",

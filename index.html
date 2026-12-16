@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self'; manifest-src 'self'; worker-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
 <meta name="theme-color" content="#eeeee7">
-<title>Running Lab 跑步实验室 V4.1</title>
+<title>Running Lab 跑步实验室 V4.2</title>
 <link rel="manifest" href="./manifest.json">
 <link rel="icon" href="./icons/icon-192.png">
 <style>
@@ -115,7 +115,7 @@ button:disabled{opacity:.55;cursor:default}
 </head>
 <body>
 <main>
-  <header><span class="brand">Running Lab <small>V4.1</small></span><div class="actions"><a class="download" id="app-download" href="./index.html" download="index.html">下载</a><button class="theme" id="theme" type="button" aria-pressed="false">深色模式</button></div></header>
+  <header><span class="brand">Running Lab <small>V4.2</small></span><div class="actions"><a class="download" id="app-download" href="./index.html" download="index.html">下载</a><button class="theme" id="theme" type="button" aria-pressed="false">深色模式</button></div></header>
   <section class="hero">
     <h1>Running Lab 跑步实验室</h1>
     <p>本地导入运动数据，查看分段、训练区间和长期趋势。</p>
@@ -136,12 +136,13 @@ button:disabled{opacity:.55;cursor:default}
     <button class="secondary primary" type="button" id="lab-import" disabled>导入 FIT 文件</button>
     <input type="file" accept=".fit,application/vnd.ant.fit,application/octet-stream" multiple id="lab-file" hidden>
     <button class="secondary" type="button" id="archive-choose" disabled>导入历史数据</button>
-    <input type="file" accept=".json,.xlsx,.csv,.gpx,.tcx,.pdf" multiple id="archive-files" hidden>
+    <input type="file" accept=".fit,.json,.xlsx,.csv,.gpx,.tcx,.pdf" multiple id="archive-files" hidden>
     <button class="secondary" type="button" id="record-select-images" disabled>导入运动截图</button>
     <button class="secondary" type="button" id="record-manual" disabled>手动录入</button>
+    <button class="secondary" type="button" id="archive-review">数据质量检查</button>
     <input type="file" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp" multiple id="record-images" hidden>
   </div>
-  <p class="hint" id="archive-formats">历史数据支持华为运动健康 JSON、常规 JSON、Excel（XLSX）、CSV、GPX、TCX 和 PDF。逐个文件预览后保存，每份 PDF 对应一次运动。</p>
+  <p class="hint" id="archive-formats">导入历史数据支持华为运动健康 JSON、常规 JSON、Excel、CSV、GPX、TCX、FIT 和 PDF。可混选文件，逐个预览后保存。每份 PDF 对应一次运动。</p>
   <p id="archive-status" class="feedback" role="status"></p>
   <p id="record-status" class="feedback" role="status"></p>
   <p id="lab-status" class="feedback" role="status"></p>
@@ -170,6 +171,11 @@ button:disabled{opacity:.55;cursor:default}
     </div>
   </details>
   <p id="lab-count" class="hint" role="status"></p>
+  <div class="v4-toolbar split-pages" id="lab-pages" hidden>
+    <button type="button" class="secondary" id="lab-previous">上一页</button>
+    <span id="lab-page"></span>
+    <button type="button" class="secondary" id="lab-next">下一页</button>
+  </div>
   <div id="lab-activity" hidden>
     <label class="control">查看运动记录<select id="lab-selection"></select></label>
     <div class="lab-overview">
@@ -419,11 +425,16 @@ button:disabled{opacity:.55;cursor:default}
   <button type="button" class="secondary" data-record="heart">保存到历史</button><p class="feedback" id="heart-status" role="status"></p>
 </section>
 <section class="card tool" id="panel-stats" hidden>
-  <h2>训练统计</h2>
-  <p class="hint">按档案和设备本地日期统计，周一为每周起点。</p>
+  <h2>历史运动数据中心</h2>
+  <div class="controls">
+    <label class="control">运动类型<select id="stats-sport"></select></label>
+    <label class="control">数据来源<select id="stats-source"></select></label>
+  </div>
+  <button class="secondary inline-action" id="stats-review">数据质量检查</button>
+  <p class="hint">在顶部切换运动员。优先使用文件中的运动日期，其余按设备本地日期统计，每周从周一开始。</p>
   <dl id="stats-totals" class="lab-metrics"></dl>
 
-  <h3>训练日历</h3>
+  <h3>训练日历与报告</h3>
   <div class="v4-toolbar stats-controls">
     <button type="button" class="secondary" id="stats-prev" aria-label="上个月">‹</button>
     <strong id="stats-month-label" aria-live="polite"></strong>
@@ -431,6 +442,29 @@ button:disabled{opacity:.55;cursor:default}
     <button type="button" class="secondary" id="stats-today">今天</button>
   </div>
   <label class="control stats-jump">跳转到月份<input type="month" id="stats-month" min="1989-12" max="2126-12"></label>
+  <details open class="analysis-card" id="stats-report">
+    <summary id="stats-report-title">月度报告</summary>
+    <label class="control">统计周期<select id="stats-period">
+      <option value="month">月度报告</option><option value="year">年度报告</option>
+      <option value="quarter">季度报告</option><option value="week">所选日所在周</option>
+      <option value="all">全部历史</option><option value="custom">自定义日期</option>
+    </select></label>
+    <div id="stats-range" class="controls" hidden>
+      <label class="control">起始日期<input type="date" id="stats-from"></label>
+      <label class="control">结束日期<input type="date" id="stats-to"></label>
+    </div>
+    <p class="hint" id="stats-span"></p>
+    <dl class="lab-metrics" id="stats-summary"></dl>
+    <p class="hint" id="stats-compare"></p>
+    <p class="hint">日期范围包含首尾两天。里程、用时和海拔只合计已知非负值。平均配速用跑步总计时除以对应距离，心率按运动用时加权，步频与步幅只统计跑步。</p>
+    <details><summary>查看和导出本期记录</summary>
+      <div class="lab-actions" id="stats-export">
+        <button class="secondary" data-export="json">JSON</button><button class="secondary" data-export="csv">CSV</button>
+        <button class="secondary" data-export="xlsx">Excel</button><span role="status"></span>
+      </div>
+      <div id="stats-records"></div>
+    </details>
+  </details>
   <div id="stats-calendar" class="stats-calendar"></div>
   <p class="hint" id="stats-day-label" role="status"></p>
   <ul id="stats-day-list"></ul>
@@ -443,9 +477,21 @@ button:disabled{opacity:.55;cursor:default}
   <p class="hint" id="stats-trend-hint">以日历所选月份为终点。平均配速按有距离和计时的跑步记录汇总。</p>
   <canvas id="stats-distance-chart" class="stat-chart" role="img" aria-label="月跑量柱状图"></canvas>
   <canvas id="stats-pace-chart" class="stat-chart" role="img" aria-label="月平均配速折线图"></canvas>
+  <h3>近 12 个月心率与跑姿</h3>
+  <label class="control">按运动用时加权<select id="stats-indicator">
+    <option value="heart">平均心率</option><option value="cadence">平均步频（跑步）</option>
+    <option value="step">平均步幅（跑步）</option>
+  </select></label>
+  <canvas id="stats-sensor-chart" class="stat-chart" role="img" aria-label="所选指标月趋势"></canvas>
+  <p class="hint">点选图表中的月份可查看对应记录。也可以打开趋势数据表选择月份。</p>
+  <div id="stats-drill" hidden>
+    <h3 id="stats-drill-title"></h3><div id="stats-links"></div>
+  </div>
   <details id="stats-table">
     <summary>查看趋势数据表</summary>
-    <table><thead><tr><th scope="col">月份</th><th scope="col">跑量</th><th scope="col">平均配速</th></tr></thead><tbody id="stats-trend-rows"></tbody></table>
+    <div class="analysis-table"><table><thead><tr><th scope="col">月份</th><th scope="col">跑量</th><th scope="col">平均配速</th></tr></thead><tbody id="stats-trend-rows"></tbody></table>
+      <table><thead><tr><th>月份</th><th>心率</th><th>步频</th><th>步幅</th></tr></thead><tbody id="stats-sensor-rows"></tbody></table>
+    </div>
   </details>
 </section>
 
@@ -521,6 +567,16 @@ button:disabled{opacity:.55;cursor:default}
 </section>
 
 </main>
+<dialog id="quality-dialog" aria-labelledby="quality-heading">
+  <div class="v4-toolbar"><h2 id="quality-heading">数据质量检查</h2><button class="secondary" id="quality-close">关闭</button></div>
+  <p class="hint">检查当前运动员的全部记录，合并后只计一次。提示供人工核对，不会自动改写或删除记录。</p>
+  <details class="analysis-card"><summary>查看检查规则</summary>
+    <p class="hint">标记缺失日期、类型、距离、用时，心率超出 30–240 或高于最大值，跑步配速超出 1:40–30:00 / 公里，步频超出 60–260，步幅超出 0.2–3 米，爬升为负或过大等情况。规则仅供筛查，山地和短间歇可能例外。</p>
+  </details>
+  <label class="control">问题类型<select id="quality-filter"></select></label>
+  <p role="status" id="quality-count"></p>
+  <div id="quality-list"></div>
+</dialog>
 <dialog id="duplicate-dialog">
   <form method="dialog">
     <h2>发现相近的运动</h2>
@@ -544,6 +600,10 @@ button:disabled{opacity:.55;cursor:default}
     <details class="analysis-card" id="archive-map-panel"><summary>调整字段和输入单位</summary>
       <div id="archive-mapping" class="controls"></div>
     </details>
+    <div class="v4-toolbar split-pages">
+      <label class="record-check"><input type="checkbox" id="archive-suspects">仅看疑似重复</label>
+      <small>横向滑动查看全部指标</small>
+    </div>
     <div class="analysis-table">
       <table><thead><tr><th>行</th><th>操作</th><th>日期</th><th>运动</th><th>待核对</th><th>距离</th><th>用时</th><th>经过</th><th>配速</th><th>平均心率</th><th>最大心率</th><th>步频</th><th>步幅</th><th>爬升</th><th>下降</th><th>热量</th><th>平均功率</th><th>最大功率</th><th>名称</th></tr></thead>
         <tbody id="archive-body"></tbody></table>
@@ -1325,6 +1385,8 @@ var RunningLabFit=(()=>{var ia=Object.create;var Ce=Object.defineProperty;var na
 <script src="./history-import.js"></script>
 <script src="./history-export.js"></script>
 <script src="./backup.js"></script>
+<script src="./history-stats.js"></script>
+<script src="./quality.js"></script>
 <script src="./stats.js"></script>
 <script src="./pace-settings.js"></script>
 <script src="./app.js"></script>

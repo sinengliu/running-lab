@@ -14,10 +14,7 @@
   let dated = [];
   let trend = [];
 
-  function sum(entries, field) {
-    const values = entries.map(entry => entry[field]).filter(Number.isFinite);
-    return values.length ? values.reduce((total, value) => total + value, 0) : null;
-  }
+  const sum=historyStats.sum;
 
   function between(start, end, entries = dated) {
     return entries.filter(entry => entry.day >= start && entry.day < end);
@@ -50,6 +47,8 @@
     const pairs = [
       ['本周跑量',distanceText(week)],
       ['本月跑量',distanceText(mileage(currentMonth,shift(currentMonth,1)))],
+      ['本季跑量',distanceText(mileage(new Date(today.getFullYear(),Math.floor(today.getMonth()/3)*3,1),
+        new Date(today.getFullYear(),Math.floor(today.getMonth()/3)*3+3,1)))],
       ['本年跑量',distanceText(mileage(yearStart,nextYear))],
       ['所选月运动次数',String(monthEntries.length)],
       ['所选月训练计时',duration === null ? '无数据' : formatTime(duration)],
@@ -67,7 +66,8 @@
       const item = document.createElement('li');
       const button = document.createElement('button');
       button.type = 'button';
-      button.textContent = [timeLabel.format(entry.start), entry.sport, entry.file].join(' · ');
+      const when=entry.dateOnly||entry.reported&&!entry.reported.clock?'':entry.sourceTime?.slice(11,16)||timeLabel.format(entry.start);
+      button.textContent = [when,entry.sport,entry.file].filter(Boolean).join(' · ');
       button.addEventListener('click', () => trainingRecords.open(entry.id));
       item.append(button);
       return item;
@@ -111,6 +111,7 @@
         calendar.querySelector('[aria-pressed=true]')?.setAttribute('aria-pressed','false');
         button.setAttribute('aria-pressed','true');
         day = key;
+        renderReport();
         renderDay(entries);
       });
       fragment.append(button);
@@ -159,18 +160,125 @@
     }));
   }
 
-  function renderTrend(running) {
-    trend = Array.from({length:12}, (_, index) => {
-      const start = shift(month,index-11);
-      const entries = between(localDay(start),localDay(shift(start,1)),running);
-      const timed = entries.filter(entry => entry.distance > 0 && entry.duration > 0);
-      const timedDistance = sum(timed,'distance');
-      const pace = timedDistance ? 1000 * sum(timed,'duration') / timedDistance : null;
-      return {start, distance:sum(entries,'distance'), pace};
+  let reportRows=[];
+  const monthEnd=start=>localDay(new Date(start.getFullYear(),start.getMonth()+1,0));
+  const present=(value,fn)=>value==null?'—':fn(value);
+  const quantity=(value,suffix)=>present(value,n=>decimal.format(n)+suffix);
+  const dataButton=(text,handler)=>{
+    const button=document.createElement('button');
+    button.textContent=text;
+    button.onclick=handler;
+    return button;
+  };
+  function recordLinks(list,entries) {
+    list.replaceChildren();
+    let offset=0;
+    function next() {
+      list.querySelector('.more')?.remove();
+      const limit=Math.min(entries.length,offset+25);
+      for (;offset<limit;offset++) {
+        const item=entries[offset];
+        const text=[item.day,item.sport,present(item.distance,distanceText),item.file].join(' · ');
+        const button=dataButton(text,()=>trainingRecords.open(item.id));
+        button.className='secondary report-link';
+        list.append(button);
+      }
+      if (offset<entries.length) {
+        const button=dataButton('更多记录',next);
+        button.className='secondary more';
+        list.append(button);
+      }
+    }
+    next();
+  }
+  function compare(current,previous) {
+    if (current==null||!(previous>0)) return '—';
+    const percent=(current/previous-1)*100;
+    return (percent>0?'+':'')+decimal.format(percent)+'%';
+  }
+  function renderReport() {
+    const period=get('period').value;
+    const year=month.getFullYear();
+    const yearStart=new Date(year,0,1);
+    const quarter=new Date(year,Math.floor(month.getMonth()/3)*3,1);
+    const selected=new Date(day+'T12:00:00');
+    const monday=new Date(year,selected.getMonth(),selected.getDate()-(selected.getDay()+6)%7);
+    const ranges={
+      month:[localDay(month),monthEnd(month)],
+      quarter:[localDay(quarter),monthEnd(shift(quarter,2))],
+      year:[localDay(yearStart),monthEnd(shift(yearStart,11))],
+      week:[localDay(monday),localDay(new Date(monday.getFullYear(),monday.getMonth(),monday.getDate()+6))],
+      all:[dated.at(-1)?.day,dated[0]?.day],
+      custom:[get('from').value,get('to').value]
+    };
+    const [from,to]=ranges[period];
+    const valid=from&&to&&from<=to;
+    get('range').hidden=period!=='custom';
+    get('report-title').textContent=get('period').selectedOptions[0].textContent;
+    reportRows=valid?dated.filter(row=>row.day>=from&&row.day<=to):[];
+    const r=historyStats.aggregate(reportRows);
+    get('span').textContent=valid?from+' 至 '+to+' · '+activeProfile().name:
+      period==='custom'?'请选择有效的起止日期。':'没有带日期的记录。';
+    tiles(get('summary'),[
+      ['运动次数',String(r.count)],['跑量',present(r.running,distanceText)],['总距离',present(r.distance,distanceText)],
+      ['累计运动时间',present(r.duration,formatTime)],['累计爬升',quantity(r.ascent,' 米')],['累计下降',quantity(r.descent,' 米')],
+      ['单次最长距离',present(r.longest,distanceText)],['单次最大爬升',quantity(r.highest,' 米')],
+      ['平均训练配速',present(r.pace,formatPace)],['平均心率',quantity(r.heart,' 次/分')],
+      ['跑步步频',quantity(r.cadence,' 步/分')],['跑步步幅',quantity(r.step,' 米/步')]
+    ]);
+    const mileage=(start,count)=>historyStats.sum(between(localDay(start),localDay(shift(start,count)))
+      .filter(e=>e.sportId==='running'),'distance');
+    const annual=compare(mileage(yearStart,12),mileage(shift(yearStart,-12),12));
+    const monthly=compare(mileage(month,1),mileage(shift(month,-1),1));
+    get('compare').textContent=year+' 年跑量同比 '+annual+' · '+months.format(month)+'跑量环比 '+monthly+
+      '。按日历所选自然年和自然月已记录的跑量比较，缺数据或基期为零时显示 —。';
+    recordLinks(get('records'),reportRows);
+  }
+  function drill(index,metric) {
+    const monthData=trend[index];
+    if (!monthData) return;
+    const rows=monthData.entries.filter(e=>metric==='distance'||metric==='pace'?e.sportId==='running'&&
+      e.distance>0&&(metric==='distance'||e.duration>0):e.duration>0&&e[metric]>0&&(metric==='heart'||e.sportId==='running'));
+    get('drill').hidden=false;
+    get('drill-title').textContent=months.format(monthData.start)+' · '+rows.length+' 条记录';
+    recordLinks(get('links'),rows);
+    get('drill').scrollIntoView({block:'nearest'});
+  }
+  function filters(items) {
+    const sports=[...new Set(items.map(a=>a.sport))].sort();
+    const sources=[...new Set(items.flatMap(a=>a.sources))].sort();
+    const sport=get('sport').value,source=get('source').value;
+    get('sport').replaceChildren(new Option('全部项目',''),...sports.map(s=>new Option(s,s)));
+    get('source').replaceChildren(new Option('全部来源',''),...sources.map(s=>new Option(historyModel.types[s],s)));
+    get('sport').value=sports.includes(sport)?sport:'';
+    get('source').value=sources.includes(source)?source:'';
+    return items.filter(item=>(!get('sport').value||item.sport===get('sport').value)&&
+      (!get('source').value||item.sources.includes(get('source').value)));
+  }
+  historyExport.bind(get('export'),()=>reportRows);
+  for (const key of ['sport','source']) get(key).onchange=()=>refresh();
+  for (const key of ['period','from','to']) get(key).onchange=renderReport;
+  get('indicator').onchange=()=>{get('drill').hidden=true;drawTrends();};
+
+  function renderTrend() {
+    trend=Array.from({length:12},(_,index)=>{
+      const start=shift(month,index-11);
+      const entries=between(localDay(start),localDay(shift(start,1)));
+      const data=historyStats.aggregate(entries);
+      return {...data,start,entries,distance:data.running};
     });
-    buildRows(get('trend-rows'), trend.map(({start, distance, pace}) => [
-      months.format(start), distance === null ? '—' : distanceText(distance), pace === null ? '—' : formatPace(pace)
+    buildRows(get('trend-rows'),trend.map(row=>[
+      months.format(row.start),present(row.distance,distanceText),present(row.pace,formatPace)
     ]));
+    buildRows(get('sensor-rows'),trend.map(row=>[
+      months.format(row.start),quantity(row.heart,' 次/分'),quantity(row.cadence,' 步/分'),quantity(row.step,' 米')
+    ]));
+    for (const key of ['trend-rows','sensor-rows']) {
+      [...get(key).rows].forEach((row,i)=>{
+        const cell=row.cells[0];
+        cell.replaceChildren(dataButton(cell.textContent,()=>drill(i,key==='trend-rows'?'distance':get('indicator').value)));
+      });
+    }
     drawTrends();
   }
 
@@ -192,18 +300,25 @@
     ctx.scale(dpr,dpr);
     ctx.font = '12px system-ui';
     ctx.fillStyle = muted;
-    ctx.fillText(bars ? '跑量（公里）' : '平均配速（分:秒 / 公里）', 0, 15);
+    const title={distance:'跑量（公里）',pace:'平均配速（分:秒 / 公里）',heart:'平均心率（次/分）',cadence:'平均步频（步/分）',step:'平均步幅（米/步）'};
+    ctx.fillText(title[mode],0,15);
+    canvas.onclick=null;
     if (!known.length) {
       ctx.textAlign = 'center';
       ctx.fillText('所选时间范围暂无数据',width/2,height/2);
       return;
     }
-    const min = bars ? 0 : Math.max(0,Math.floor(Math.min(...known))-10);
-    const max = bars ? Math.max(1000,Math.ceil(Math.max(...known)/1000)*1000) : Math.ceil(Math.max(...known))+10;
+    const padding=mode==='step'?.05:10;
+    const min = bars ? 0 : Math.max(0,Math.min(...known)-padding);
+    const max = bars ? Math.max(1000,Math.ceil(Math.max(...known)/1000)*1000) : Math.max(...known)+padding;
     const left = 47, right = width-8, top = 29, bottom = height-27;
     const step = (right-left) / values.length;
+    canvas.onclick=event=>{
+      const x=event.clientX-canvas.getBoundingClientRect().left;
+      if (x>=left&&x<right) drill(Math.floor((x-left)/step),mode);
+    };
     const x = index => left + (index+.5)*step;
-    const y = value => top + (bottom-top)*(bars ? (max-value) : (value-min))/(max-min);
+    const y = value => top + (bottom-top)*(mode==='pace' ? (value-min) : (max-value))/(max-min);
     for (let i = 0; i <= 4; i++) {
       const tick = min + (max-min)*i/4;
       const height = y(tick);
@@ -214,7 +329,7 @@
       ctx.stroke();
       ctx.fillStyle = muted;
       ctx.textAlign = 'right';
-      ctx.fillText(bars ? decimal.format(tick/1000) : formatPace(tick).split(' ')[0], left-5, height+4);
+      ctx.fillText(bars ? decimal.format(tick/1000) : mode==='pace'?formatPace(tick).split(' ')[0]:decimal.format(tick), left-5, height+4);
     }
     ctx.textAlign = 'center';
     for (const [index, value] of values.entries()) {
@@ -245,18 +360,21 @@
   function drawTrends() {
     drawTrend(get('distance-chart'),'distance');
     drawTrend(get('pace-chart'),'pace');
+    drawTrend(get('sensor-chart'),get('indicator').value);
   }
 
   function refresh() {
     if (panel.hidden) return;
-    dated = trainingRecords.list().filter(entry => entry.start !== null)
-      .map(entry => ({...entry,day:historyModel.day(entry)}));
+    get('drill').hidden=true;
+    dated = filters(trainingRecords.list()).filter(entry => entry.start !== null)
+      .map(entry => ({...entry,day:historyModel.day(entry)})).sort((a,b)=>b.day.localeCompare(a.day));
     const monthEntries = between(localDay(month),localDay(shift(month,1)));
     const running = dated.filter(entry => entry.sportId === 'running');
     renderTotals(monthEntries,running);
     renderCalendar(monthEntries);
     renderHeart(monthEntries);
-    renderTrend(running);
+    renderTrend();
+    renderReport();
   }
 
   function changeMonth(next, selected = localDay(next)) {

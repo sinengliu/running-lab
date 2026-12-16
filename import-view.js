@@ -128,8 +128,9 @@ const reportImport=(() => {
     try {
       const captured = work.owner;
       const entry = reportedTraining.entry(fieldsFromForm(),'reported:'+newProfileId());
-      entry.decision=entry.reported.standalone?{action:'separate'}:await historyGroups.choose(entry,await trainingDb.list(captured.id));
-      const saved = await trainingDb.addReported(captured.id,captured.datasetId,entry);
+      const {entries,revision}=await trainingDb.reviewSnapshot(captured.id);
+      entry.decision=entry.reported.standalone?{action:'separate'}:await historyGroups.choose(entry,entries);
+      const saved = await trainingDb.addReported(captured.id,captured.datasetId,entry,revision);
       if (!saved) {
         setText('record-review-status','已跳过相近记录。可继续修改或取消。');
         return;

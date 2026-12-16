@@ -62,3 +62,37 @@ test('quoted CSV preserves commas and line breaks, escapes spreadsheet formulas'
   assert.throws(()=>csv.read('"unfinished'));
   assert.ok(csv.write([[' +3',-1]]).includes('"\' +3","-1"'));
 });
+
+global.historyGroups=groups;
+const reports=require('../history-stats.js');
+test('weighted summaries use only known data, zero is distinct from absence',()=>{
+  const data=reports.aggregate([{sportId:'running',distance:1000,duration:200,heart:150,step:1.2,ascent:0},
+    {sportId:'running',distance:3000,duration:1200,heart:160,step:null,ascent:null},
+    {sportId:'cycling',distance:5000,duration:null,heart:null}]);
+  assert.equal(data.step,1.2);
+  assert.equal(data.pace,350);
+  assert.equal(data.distance,9000);
+  assert.equal(data.running,4000);
+  assert.equal(data.descent,null);
+  assert.equal(data.ascent,0);
+  assert.equal(data.heart,(150*200+160*1200)/1400);
+});
+test('quality review flags outliers and duplicate pairs without mutating inputs',()=>{
+  const a=Object.freeze({id:'1',start:1,distance:2000,duration:500,pace:88,sportId:'running',
+    heart:270,cadence:400,step:10,ascent:-2});
+  const flagged=reports.review([a,{...a,id:'2'}]);
+  assert.equal(flagged.length,2);
+  assert.deepEqual(flagged[0].issues,['异常心率','异常配速','距离、用时与配速不一致','异常步频','异常步幅','异常累计爬升','疑似重复']);
+  assert.match(reports.flags({})[0],/缺失关键数据/);
+});
+test('old auto-linked manual rows remain linked after FIT annotations',()=>{
+  const start=Date.parse('2020-06-01T10:00:00Z');
+  const fit={id:'fit',start,profileId:'p',source:'fit',digest:'old',distance:1000,duration:300,sportId:'running'};
+  const manual={id:'manual',start,source:'manual',distance:1000,duration:300,sportId:'running',
+    reported:{date:localDay(start),clock:'10:00'}};
+  assert.equal(groups.preferred([fit,manual]).length,1);
+  groups.log(fit,'annotate');
+  assert.equal(groups.preferred([fit,manual]).length,1);
+  groups.log(fit,'unlink');
+  assert.equal(groups.preferred([fit,manual]).length,2);
+});

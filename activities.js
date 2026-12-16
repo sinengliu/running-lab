@@ -227,6 +227,11 @@ const trainingRecords = (() => {
       get('changes').append(p);
     }
     get('unlink').hidden=members.length<2;
+    if (members.length>1) {
+      const hint=document.createElement('p');
+      hint.textContent='已合并 '+members.length+' 条来源，统计只计算一次。删除只影响当前来源。';
+      get('changes').prepend(hint);
+    }
     const metrics=activity.archive?historyModel.metrics(activity):[...activity.metrics];
     for (const [key,source] of activity.supplements??[]) {
       const [label,value]=historyModel.metrics(activity)[historyModel.numeric.indexOf(key)];
@@ -260,9 +265,9 @@ const trainingRecords = (() => {
     get('axis').disabled = !analysisModel?.distance;
     get('curves').hidden = !activity.analysis && activity.source && activity.source !== 'fit';
     get('original').hidden = activity.source && activity.source !== 'fit';
-    get('reparse').hidden = Boolean(activity.analysis || activity.source && activity.source !== 'fit');
+    get('reparse').hidden = Boolean(activity.schema===3&&activity.analysis || activity.source && activity.source !== 'fit');
     get('source').textContent = activity.archive?historyModel.types[activity.source] : ({manual:'手动录入',pdf:'PDF · 已确认',ocr:'截图 OCR · 已确认'}[activity.source] ?? 'FIT 原始文件')+
-      (activity.reported&&!activities.some(entry=>entry.id===activity.id)?' · 已匹配 FIT':'');
+      (activity.reported&&!activities.some(entry=>entry.id===activity.id)?' · 已合并':'');
     resetWindow();
     document.dispatchEvent(new CustomEvent('training-selected', {detail:{activity, model:analysisModel}}));
   }
@@ -308,7 +313,18 @@ const trainingRecords = (() => {
         && (!keyword || (entry.sport + ' ' + entry.file).toLocaleLowerCase().includes(keyword))
         && (!from || (day && day >= from)) && (!to || (day && day <= to));
     });
-    selection.replaceChildren(...visible.map(entry => new Option(
+    // Bound the native Android picker and leave every record reachable by ID.
+    const limit=150;
+    const index=Math.max(0,visible.findIndex(item=>item.id===preferred));
+    const offset=Math.floor(index/limit)*limit;
+    const subset=visible.slice(offset,offset+limit);
+    get('pages').hidden=visible.length<=limit;
+    get('page').textContent=(offset+1)+'–'+(offset+subset.length)+' / '+visible.length;
+    get('previous').disabled=!offset;
+    get('next').disabled=offset+limit>=visible.length;
+    get('previous').onclick=()=>renderList(visible[offset-limit]?.id);
+    get('next').onclick=()=>renderList(visible[offset+limit]?.id);
+    selection.replaceChildren(...subset.map(entry => new Option(
       (entry.start === null ? entry.sport : (entry.sourceTime??(entry.dateOnly?historyModel.day(entry):dates.format(entry.start))) + ' · ' + entry.sport) + ' · ' + entry.file,
       entry.id
     )));
@@ -316,7 +332,7 @@ const trainingRecords = (() => {
       ? '显示 ' + visible.length + ' / ' + list.length + ' 条运动记录'
       : '当前档案暂无运动记录。';
     get('count').textContent = from && to && from > to ? '结束日期须在起始日期当天或之后。' : label;
-    selection.value = visible.some(entry => entry.id === preferred) ? preferred : visible[0]?.id ?? '';
+    selection.value = visible[index]?.id ?? '';
     return selectActivity(selection.value);
   }
 
@@ -391,7 +407,7 @@ const trainingRecords = (() => {
         throw new Error('新版解析结果与历史记录无法匹配。');
       }
       await trainingDb.enrich(activity,parsed);
-      if (activeActivity?.id === activity.id && profileStore.active === activity.profileId) await selectActivity(activity.id);
+      if (activeActivity?.id === activity.id && profileStore.active === activity.profileId) await reload(activity.id);
       get('status').textContent = '已补充 FIT 分段和区间分析数据。';
     } catch (error) { showError(error); }
     finally { get('reparse').disabled = false; }
@@ -427,11 +443,11 @@ const trainingRecords = (() => {
         }
         try {
           const batch = await decode(file);
-          const previous=await trainingDb.list(profileId);
+          const {entries:previous,revision}=await trainingDb.reviewSnapshot(profileId);
           for (const entry of batch.entries) {
             entry.decision=previous.some(item=>item.id===entry.id)?{action:'skip'}:await historyGroups.choose(entry,previous);
           }
-          const outcome = await trainingDb.addFile(profileId, datasetId, batch.file, batch.entries);
+          const outcome = await trainingDb.addFile(profileId, datasetId, batch.file, batch.entries, revision);
           added += outcome.added;
           duplicates += outcome.duplicates;
         } catch (error) {

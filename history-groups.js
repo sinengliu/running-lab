@@ -40,6 +40,13 @@ const historyGroups=(()=>{
   function combined(items) {
     const [best,...rest]=[...items].sort((a,b)=>priority(b)-priority(a));
     const info={...best,members:items.map(item=>item.id),sources:[...new Set(items.map(item=>item.source))]};
+    const subtype=rest.find(item=>item.sportId==='running'&&item.sport!=='跑步');
+    if (best.sport==='跑步'&&subtype) info.sport=subtype.sport;
+    const sourceDate=rest.find(item=>item.sourceDay&&item.start===best.start);
+    if (sourceDate&&!info.sourceDay) {
+      info.sourceDay=sourceDate.sourceDay;
+      info.sourceTime=sourceDate.sourceTime;
+    }
     const extra=[];
     for (const key of historyModel.numeric) {
       if (info[key]!=null) continue;
@@ -54,14 +61,19 @@ const historyGroups=(()=>{
   function preferred(entries) {
     const groups=new Map();
     // Preserve V4.1's existing implicit FIT preference for old, undecided rows only.
-    const legacy=reportedTraining.preferred(entries.filter(e=>!e.audit&&!e.archive));
+    const legacy=reportedTraining.preferred(entries.filter(e=>(!e.audit||e.audit.legacyFit)&&!e.archive));
     const visible=new Set(legacy.map(e=>e.id));
-    const fits=index(legacy.filter(e=>!e.reported));
+    const fits=new Map();
+    for (const fit of legacy.filter(e=>!e.reported&&e.start!=null)) {
+      const day=localDay(fit.start);
+      if (!fits.has(day)) fits.set(day,[]);
+      fits.get(day).push(fit);
+    }
     for (const item of entries) {
       let group=item.audit?.group??item.id;
       if (!item.audit&&!item.archive&&!visible.has(item.id)) {
-        const fit=fits.candidates(item);
-        if (fit.length===1) group=fit[0].id;
+        const fit=fits.get(item.reported.date)?.find(other=>reportedTraining.matches(item,other));
+        if (fit) group=fit.audit?.group??fit.id;
       }
       if (!groups.has(group)) groups.set(group,[]);
       groups.get(group).push(item);
@@ -70,14 +82,15 @@ const historyGroups=(()=>{
   }
 
   function log(item,action,group=null,peer=null) {
-    item.audit={group,events:[...(item.audit?.events??[]),{action,at:Date.now(),peer}]};
+    const legacyFit=action!=='unlink'&&(item.audit?.legacyFit??Boolean(!item.audit&&item.profileId&&item.digest));
+    item.audit={group,legacyFit,events:[...(item.audit?.events??[]),{action,at:Date.now(),peer}]};
   }
   function validate(audit) {
     if (!audit) return;
-    if (audit.group!==null&&!/^[a-f0-9]{32}$/.test(audit.group) ||
+    if (audit.group!==null&&(typeof audit.group!=='string'||!/^[a-f0-9]{32}$/.test(audit.group)) ||
         !Array.isArray(audit.events)||!audit.events.length||
         audit.events.some(e=>!['import','separate','merge','unlink','annotate','reparse','deletePeer'].includes(e?.action)
-        ||!Number.isFinite(e.at)||e.peer!=null&&typeof e.peer!=='string')) throw new Error('合并历史格式无效。');
+        ||!Number.isFinite(e.at)||!Number.isFinite(+new Date(e.at))||e.peer!=null&&typeof e.peer!=='string')) throw new Error('合并历史格式无效。');
     return audit;
   }
   function describe(item) {

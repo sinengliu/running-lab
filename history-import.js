@@ -31,7 +31,7 @@ const historyImport=(()=>{
   function configure() {
     const {columns}=job.tables[job.table];
     const mapping=job.mapping=historyModel.guess(columns);
-    const track=job.source==='tcx'||job.source==='gpx';
+    const track=job.source==='fit'||job.source==='tcx'||job.source==='gpx';
     get('map-panel').hidden=track;
     if (track) {
       get('template').textContent='优先读取设备分圈汇总。轨迹计算值可在运动详情核对，缺少运动计时不会用经过时间替代。';
@@ -66,6 +66,8 @@ const historyImport=(()=>{
   function remap() {
     const version=++revision;
     job.rows=[];
+    get('suspects').checked=false;
+    get('suspects').disabled=get('prev').disabled=get('next').disabled=true;
     get('commit').disabled=true;
     get('body').replaceChildren();
     // Serialize remaps so an old response never replaces a more recent selection.
@@ -76,20 +78,30 @@ const historyImport=(()=>{
       const rows=[];
       for (let start=0;start<count;start+=250) {
         note('正在解析 '+start+' / '+count+' 条…');
-        const part=await session.call({action:'map',table,start,count:250,mapping,source,name:file.name});
+        const part=job.fit?job.fit.entries.slice(start,start+250):await session.call({action:'map',table,start,count:250,mapping,source,name:file.name});
         if (version!==revision) return;
         for (const info of part) rows.push({info,index:rows.length,action:info.error?'skip':'save'});
       }
-      const index=historyGroups.index(historyGroups.preferred((await trainingDb.list(job.profileId)).map(historyModel.summary)));
+      const snapshot=await trainingDb.reviewSnapshot(job.profileId);
       if (version!==revision) return;
+      job.revision=snapshot.revision;
+      const existingIds=new Set(snapshot.entries.map(e=>e.id));
+      const index=historyGroups.index(historyGroups.preferred(snapshot.entries.map(historyModel.summary)));
       for (const row of rows) {
         if (row.info.error) continue;
-        row.info.id='history:'+newProfileId();
+        if (!job.fit) row.info.id='history:'+newProfileId();
+        if (existingIds.has(row.info.id)) {
+          row.exact=true;
+          row.action='skip';
+          row.matches=[];
+          continue;
+        }
         row.matches=index.candidates(row.info);
         if (row.matches.length) row.action='skip';
         else index.add(row.info);
       }
       job.rows=rows;
+      get('suspects').disabled=false;
       offset=0;
       render();
     }).catch(error=>{if (version===revision) note(error.message);});
@@ -99,13 +111,14 @@ const historyImport=(()=>{
     const valid=rows.filter(r=>!r.info.error).length;
     const selected=rows.filter(r=>r.action!=='skip').length;
     note('共 '+rows.length+' 条 · 待写入 '+selected+' · 无效 '+(rows.length-valid)+' · 跳过 '+(valid-selected));
-    const suspects=rows.filter(r=>r.matches?.length).length;
+    const suspects=rows.filter(r=>r.matches?.length||r.exact).length;
     if (suspects) note(get('note').textContent+' · 疑似重复 '+suspects+' 条（默认跳过，可合并或独立保存）');
     get('commit').disabled=!valid;
   }
   function render() {
-    const {rows}=job;
+    const rows=get('suspects').checked?job.rows.filter(r=>r.matches?.length||r.exact):job.rows;
     get('body').replaceChildren();
+    get('body').closest('.analysis-table').scrollTop=0;
     for (const row of rows.slice(offset,offset+pageSize)) {
       const tr=node('tr','');
       tr.append(node('td',row.index+1));
@@ -116,14 +129,18 @@ const historyImport=(()=>{
         tr.append(td);
       } else {
         const td=node('td','');
-        const options=row.matches.length?[['skip','跳过相近记录'],['separate','独立保存'],
+        const options=row.exact?[['skip','相同 FIT · 跳过']]:row.matches.length?[['skip','跳过相近记录'],['separate','独立保存'],
           ...row.matches.map(entry=>['merge:'+entry.id,'合并 · '+historyGroups.describe(entry)])]:[['save','保存'],['skip','跳过']];
         const pick=picker(options,row.action,v=>{row.action=v;counts();});
         pick.setAttribute('aria-label','第 '+(row.index+1)+' 行操作');
         td.append(pick);
         tr.append(td);
-        for (const value of [historyModel.day(info)||'—',info.sport,info.warnings?.join('、')||'',
-          ...historyModel.metrics(info).map(m=>m[1]),info.file]) tr.append(node('td',value));
+        const metrics=historyModel.metrics(info).map(m=>m[1]);
+        const stamp=node('td',historyModel.day(info)||'—');
+        if (info.start!=null&&!info.dateOnly) stamp.append(node('small',info.sourceTime?.slice(11,19)||new Date(info.start).toTimeString().slice(0,8)));
+        stamp.append(node('small',metrics[0]+' · '+metrics[1]));
+        tr.append(stamp);
+        for (const value of [info.sport,historyStats.flags(info).join('、'),...metrics,info.file]) tr.append(node('td',value));
       }
       get('body').append(tr);
     }
@@ -132,6 +149,7 @@ const historyImport=(()=>{
     get('page').textContent=(rows.length?offset+1:0)+'–'+Math.min(offset+pageSize,rows.length)+' / '+rows.length;
     counts();
   }
+  get('suspects').onchange=()=>{offset=0;render();};
   get('prev').onclick=()=>{offset-=pageSize;render();};
   get('next').onclick=()=>{offset+=pageSize;render();};
   get('table').onchange=()=>{job.table=Number(get('table').value);configure();};
@@ -154,15 +172,26 @@ const historyImport=(()=>{
     totals.skipped+=rows.filter(r=>!r.info.error&&r.action==='skip').length;
     let written=0;
     try {
+      const decision=action=>action.startsWith('merge:')?{action:'merge',target:action.slice(6)}:{action:action==='save'?'import':'separate'};
+      if (job.fit) {
+        if (selected.length) {
+          const entries=selected.map(row=>({...row.info,decision:decision(row.action)}));
+          const result=await trainingDb.addFile(profileId,datasetId,job.fit.file,entries,job.revision);
+          totals.saved+=result.added;
+          totals.skipped+=result.duplicates;
+          totals.merged+=entries.filter(item=>item.decision.action==='merge').length;
+        }
+        return;
+      }
       for (let i=0;i<selected.length;i+=100) {
         const batch=selected.slice(i,i+100);
         const raw=await session.call({action:'raw',table,indices:batch.map(item=>item.index)});
         const entries=batch.map(({info,index,action},n)=>{
           const item=historyModel.entry(info,{raw:raw[n],origin:file.name,table:job.tables[table].name,row:index+1},info.id);
-          item.decision=action.startsWith('merge:')?{action:'merge',target:action.slice(6)}:{action:action==='save'?'import':'separate'};
+          item.decision=decision(action);
           return item;
         });
-        await trainingDb.importBatch(profileId,datasetId,entries);
+        job.revision=await trainingDb.importBatch(profileId,datasetId,entries,job.revision);
         written+=entries.length;
         totals.saved+=entries.length;
         totals.merged+=entries.filter(e=>e.decision.action==='merge').length;
@@ -177,7 +206,7 @@ const historyImport=(()=>{
 
   async function preview(file,owner,totals) {
     const source=file.name.split('.').at(-1).toLowerCase();
-    if (!['json','xlsx','csv','gpx','tcx','pdf'].includes(source)) throw new Error('不支持该格式。');
+    if (!['fit','json','xlsx','csv','gpx','tcx','pdf'].includes(source)) throw new Error('不支持该格式。');
     if (file.size>64*1024*1024) throw new Error('请拆分为每个不超过 64 MB 的文件。');
     if (source==='pdf') {
       const result=await pdfReview(file,status);
@@ -188,10 +217,11 @@ const historyImport=(()=>{
       } else totals.cancelled++;
       return;
     }
-    const session=workerSession();
+    const fit=source==='fit'?await trainingRecords.decode(file):null;
+    const session=fit?null:workerSession();
     try {
-      const tables=await session.call({action:'load',file,source});
-      job={file,session,tables,source,table:0,totals,...owner};
+      const tables=fit?[{name:'FIT',count:fit.entries.length,columns:[]}]:await session.call({action:'load',file,source});
+      job={file,session,tables,source,table:0,totals,fit,...owner};
       get('title').textContent=owner.name+' · '+file.name;
       get('table').replaceChildren(...tables.map(({name,count},i)=>new Option(name+' · '+count+' 条',i)));
       get('editor').disabled=get('cancel').disabled=false;
@@ -199,7 +229,7 @@ const historyImport=(()=>{
       configure();
       await new Promise(resolve=>{dialog.onclose=resolve;dialog.showModal();});
       if (!job.writing) totals.cancelled++;
-    } finally {revision++;job=null;session.close();}
+    } finally {revision++;job=null;session?.close();}
   }
 
   get('choose').onclick=()=>input.click();
